@@ -2,9 +2,9 @@
 
 The deadline exists so a peer cannot hold a reader forever by sending a
 frame one byte at a time (each byte would reset a per-recv socket
-timeout). These tests use a fake socket, a fake clock and a fake select so
-they assert the deadline arithmetic deterministically, without real
-sleeps.
+timeout). These tests use a fake socket, a fake clock and a fake
+readiness wait so they assert the deadline arithmetic deterministically,
+without real sleeps.
 """
 
 import pytest
@@ -45,33 +45,23 @@ class FakeClock:
         return next(self._times)
 
 
-class FakeSelector:
+class FakeWaiter:
     def __init__(self, readable=True):
         self.readable = readable
         self.timeouts = []
-        self.registered = []
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def register(self, sock, events):
-        self.registered.append((sock, events))
-
-    def select(self, timeout=None):
+    def __call__(self, sock, timeout):
         self.timeouts.append(timeout)
-        return [(1, 1)] if self.readable else []
+        return self.readable
 
 
 def patch_clock(monkeypatch, times):
     monkeypatch.setattr(transport.time, "monotonic", FakeClock(times))
 
 
-def patch_select(monkeypatch, fake=None):
-    fake = fake or FakeSelector()
-    monkeypatch.setattr(transport.selectors, "DefaultSelector", lambda: fake)
+def patch_wait(monkeypatch, fake=None):
+    fake = fake or FakeWaiter()
+    monkeypatch.setattr(transport, "_wait_readable", fake)
     return fake
 
 
@@ -80,7 +70,7 @@ def test_recv_exact_deadline_is_total_not_per_recv(monkeypatch):
     # deadline must be measured from the first byte received instead.
     sock = FakeSocket([b"a", b"b", b"c"], initial_timeout=7.0)
     patch_clock(monkeypatch, [0.0, 0.1, 0.3])
-    fake_select = patch_select(monkeypatch)
+    fake_wait = patch_wait(monkeypatch)
 
     with pytest.raises(TimeoutError):
         transport.recv_exact(sock, 3, timeout=0.2)
@@ -90,7 +80,7 @@ def test_recv_exact_deadline_is_total_not_per_recv(monkeypatch):
     # so a concurrent sendall() keeps the timeout it started with.
     assert sock.timeout_calls == []
     assert sock.gettimeout() == 7.0
-    assert fake_select.timeouts == pytest.approx([0.1])
+    assert fake_wait.timeouts == pytest.approx([0.1])
 
 
 def test_recv_exact_waits_without_a_deadline_before_data_arrives(monkeypatch):
@@ -98,26 +88,26 @@ def test_recv_exact_waits_without_a_deadline_before_data_arrives(monkeypatch):
     # quiet connection is not killed just for being idle.
     sock = FakeSocket([b"ok"])
     patch_clock(monkeypatch, [0.0])
-    fake_select = patch_select(monkeypatch)
+    fake_wait = patch_wait(monkeypatch)
 
     assert transport.recv_exact(sock, 2, timeout=0.2) == b"ok"
-    assert fake_select.timeouts == []
+    assert fake_wait.timeouts == []
     assert sock.timeout_calls == []
 
 
-def test_recv_exact_times_out_when_select_deadline_expires(monkeypatch):
+def test_recv_exact_times_out_when_readiness_wait_expires(monkeypatch):
     # Once a read has started, an unreadable socket must not extend the
-    # deadline: the remaining budget is handed to select and its failure
+    # deadline: the remaining budget is handed to the wait and its failure
     # surfaces as TimeoutError.
     sock = FakeSocket([b"a", b"b"])
     patch_clock(monkeypatch, [0.0, 0.2])
-    fake_select = patch_select(monkeypatch, FakeSelector(readable=False))
+    fake_wait = patch_wait(monkeypatch, FakeWaiter(readable=False))
 
     with pytest.raises(TimeoutError):
         transport.recv_exact(sock, 2, timeout=1.0)
 
     assert sock.recv_calls == 1
-    assert fake_select.timeouts == pytest.approx([0.8])
+    assert fake_wait.timeouts == pytest.approx([0.8])
 
 
 def test_recv_bytes_shares_one_deadline_across_header_and_payload(monkeypatch):
@@ -127,20 +117,51 @@ def test_recv_bytes_shares_one_deadline_across_header_and_payload(monkeypatch):
     frame = (2).to_bytes(transport.HEADER_SIZE, "big") + b"hi"
     sock = FakeSocket([frame[: transport.HEADER_SIZE], b"h", b"i"])
     patch_clock(monkeypatch, [0.0, 0.6, 1.1])
-    fake_select = patch_select(monkeypatch)
+    fake_wait = patch_wait(monkeypatch)
 
     with pytest.raises(TimeoutError):
         transport.recv_bytes(sock, timeout=1.0)
 
     assert sock.recv_calls == 2  # header + first payload byte
-    assert fake_select.timeouts == pytest.approx([0.4])
+    assert fake_wait.timeouts == pytest.approx([0.4])
 
 
-def test_recv_bytes_without_timeout_never_waits_on_select(monkeypatch):
+def test_recv_bytes_without_timeout_never_waits_for_readiness(monkeypatch):
     frame = (2).to_bytes(transport.HEADER_SIZE, "big") + b"hi"
     sock = FakeSocket([frame])
-    fake_select = patch_select(monkeypatch)
+    fake_wait = patch_wait(monkeypatch)
 
     assert transport.recv_bytes(sock) == b"hi"
-    assert fake_select.timeouts == []
+    assert fake_wait.timeouts == []
     assert sock.timeout_calls == []
+
+
+def test_wait_readable_wakes_when_socket_is_shut_down():
+    # stop() shuts the socket down from the GUI thread while the worker
+    # may be waiting for the rest of a frame. The wait must return
+    # promptly instead of sleeping until the frame deadline expires.
+    import socket
+    import threading
+    import time
+
+    a, b = socket.socketpair()
+    result = {}
+
+    def wait():
+        start = time.monotonic()
+        result["readable"] = transport._wait_readable(a, 5.0)
+        result["elapsed"] = time.monotonic() - start
+
+    t = threading.Thread(target=wait, daemon=True)
+    try:
+        t.start()
+        time.sleep(0.1)
+        a.shutdown(socket.SHUT_RDWR)
+        t.join(timeout=6)
+    finally:
+        a.close()
+        b.close()
+
+    assert not t.is_alive()
+    assert result["readable"] is True
+    assert result["elapsed"] < 3.0

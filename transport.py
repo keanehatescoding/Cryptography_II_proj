@@ -20,7 +20,7 @@ handshake completes), this module treats both as hostile input:
 """
 
 import json
-import selectors
+import select
 import struct
 import time
 
@@ -55,17 +55,23 @@ def send_bytes(sock, data: bytes):
 def _wait_readable(sock, timeout: float) -> bool:
     """Wait up to `timeout` seconds for `sock` to become readable.
 
-    Uses a selector instead of sock.settimeout() on purpose: a socket's
-    timeout is shared with any concurrent sendall() on the same socket
-    (the GUI sends file chunks from another thread while a receive is in
-    flight), so changing it mid-send could truncate a frame under
-    backpressure. A selector waits read-locally without touching that
-    state, and (unlike select.select) does not cap descriptors at
-    FD_SETSIZE.
+    Uses a readiness wait instead of sock.settimeout() on purpose: a
+    socket's timeout is shared with any concurrent sendall() on the same
+    socket (the GUI sends file chunks from another thread while a receive
+    is in flight), so changing it mid-send could truncate a frame under
+    backpressure. Waiting is read-local and allocates no descriptor:
+    poll() (where available) has no FD_SETSIZE cap, with select() as the
+    portable fallback. Both wake as soon as another thread shuts the
+    socket down, unlike an epoll-based selector, whose registration is
+    dropped when the socket is closed and can then sleep until the
+    deadline.
     """
-    with selectors.DefaultSelector() as sel:
-        sel.register(sock, selectors.EVENT_READ)
-        return bool(sel.select(timeout))
+    if hasattr(select, "poll"):
+        poller = select.poll()
+        poller.register(sock, select.POLLIN)
+        return bool(poller.poll(timeout * 1000))
+    readable, _, _ = select.select([sock], [], [], timeout)
+    return bool(readable)
 
 
 def _recv_exact(
@@ -74,10 +80,11 @@ def _recv_exact(
     """Read exactly `n` bytes, honoring an absolute monotonic deadline.
 
     Returns `(data, deadline)`. The deadline starts on the first received
-    byte (idle waits stay unbounded) and, once started, bounds the whole
-    read rather than each recv() call. Passing a deadline in from a
-    previous call charges both reads to the same budget, which is what
-    recv_bytes uses to bound a header and its payload together.
+    byte (an idle wait gets no deadline from this function) and, once
+    started, bounds the whole read rather than each recv() call. Passing
+    a deadline in from a previous call charges both reads to the same
+    budget, which is what recv_bytes uses to bound a header and its
+    payload together.
     """
     buf = b""
     while len(buf) < n:
@@ -103,9 +110,10 @@ def recv_exact(sock, n: int, timeout: float | None = None) -> bytes:
     `timeout` bounds the WHOLE read, not each recv() call: without that, a
     peer trickling one byte at a time keeps resetting a per-call socket
     timeout and can hold the reader forever (slowloris-style). The clock
-    starts when the first byte arrives, so waiting for the next frame on
-    an idle connection is still unbounded - only a read already in
-    progress is bounded. Waiting is read-local, so a concurrent sender's
+    starts when the first byte arrives. Before that byte this function
+    adds no deadline, so the wait is bounded only by the socket's own
+    timeout: it is unbounded only when the socket has no timeout. Waiting
+    for the remaining bytes is read-local, so a concurrent sender's
     socket timeout is never modified.
     """
     data, _ = _recv_exact(sock, n, None, timeout)
