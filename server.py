@@ -236,8 +236,9 @@ def handle_connection(
         msg3 = HandshakeMessage3.from_wire(transport.recv_json(conn))
         channel = responder_finish(trust_store, state, msg3)
         limiter.record_success(ip)
-        # Idle sessions may wait indefinitely; the per-frame deadline in
-        # recv_bytes bounds any frame that has started.
+        # Clearing the socket timeout cannot cut short a concurrent
+        # sendall(); recv_bytes' read-local deadline (RECV_TIMEOUT)
+        # bounds both the idle wait for a frame and the frame itself.
         conn.settimeout(None)
 
         console.print("[bob] handshake complete - mutual authentication succeeded.")

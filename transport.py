@@ -65,13 +65,23 @@ def _wait_readable(sock, timeout: float) -> bool:
     socket down, unlike an epoll-based selector, whose registration is
     dropped when the socket is closed and can then sleep until the
     deadline.
+
+    A socket closed by another thread (stop()) has fileno -1, so
+    register()/select() raise ValueError instead of the OSError recv()
+    used to raise. Convert that to ConnectionError so callers' existing
+    ConnectionError/OSError cleanup still runs.
     """
-    if hasattr(select, "poll"):
-        poller = select.poll()
-        poller.register(sock, select.POLLIN)
-        return bool(poller.poll(timeout * 1000))
-    readable, _, _ = select.select([sock], [], [], timeout)
-    return bool(readable)
+    try:
+        if hasattr(select, "poll"):
+            poller = select.poll()
+            poller.register(sock, select.POLLIN)
+            return bool(poller.poll(timeout * 1000))
+        readable, _, _ = select.select([sock], [], [], timeout)
+        return bool(readable)
+    except (ValueError, OSError) as e:
+        raise ConnectionError(
+            f"Socket closed while waiting to read: {e}"
+        ) from e
 
 
 def _recv_exact(
@@ -79,13 +89,15 @@ def _recv_exact(
 ) -> tuple[bytes, float | None]:
     """Read exactly `n` bytes, honoring an absolute monotonic deadline.
 
-    Returns `(data, deadline)`. The deadline starts on the first received
-    byte (an idle wait gets no deadline from this function) and, once
-    started, bounds the whole read rather than each recv() call. Passing
-    a deadline in from a previous call charges both reads to the same
-    budget, which is what recv_bytes uses to bound a header and its
-    payload together.
+    Returns `(data, deadline)`. If no deadline is given but `timeout`
+    is, the deadline starts now - so the wait for the first byte is
+    bounded too, and an idle peer cannot hold the reader indefinitely.
+    Passing a deadline in from a previous call charges both reads to
+    the same budget, which is what recv_bytes uses to bound a header
+    and its payload together.
     """
+    if deadline is None and timeout is not None:
+        deadline = time.monotonic() + timeout
     buf = b""
     while len(buf) < n:
         if deadline is not None:
@@ -99,8 +111,6 @@ def _recv_exact(
         if not chunk:
             raise ConnectionError("Connection closed while reading.")
         buf += chunk
-        if deadline is None and timeout is not None:
-            deadline = time.monotonic() + timeout
     return buf, deadline
 
 
@@ -110,10 +120,8 @@ def recv_exact(sock, n: int, timeout: float | None = None) -> bytes:
     `timeout` bounds the WHOLE read, not each recv() call: without that, a
     peer trickling one byte at a time keeps resetting a per-call socket
     timeout and can hold the reader forever (slowloris-style). The clock
-    starts when the first byte arrives. Before that byte this function
-    adds no deadline, so the wait is bounded only by the socket's own
-    timeout: it is unbounded only when the socket has no timeout. Waiting
-    for the remaining bytes is read-local, so a concurrent sender's
+    starts on entry, before the first byte, so a peer that sends nothing
+    is bounded too. Waiting is read-local, so a concurrent sender's
     socket timeout is never modified.
     """
     data, _ = _recv_exact(sock, n, None, timeout)
