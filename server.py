@@ -236,7 +236,9 @@ def handle_connection(
         msg3 = HandshakeMessage3.from_wire(transport.recv_json(conn))
         channel = responder_finish(trust_store, state, msg3)
         limiter.record_success(ip)
-        conn.settimeout(RECV_TIMEOUT)
+        # Idle sessions may wait indefinitely; the per-frame deadline in
+        # recv_bytes bounds any frame that has started.
+        conn.settimeout(None)
 
         console.print("[bob] handshake complete - mutual authentication succeeded.")
         console.print(f"[bob] session secured with {peer_name}. Type replies when prompted.\n")
@@ -254,7 +256,14 @@ def handle_connection(
         try:
             # --- Encrypted chat loop ---
             while True:
-                framed = transport.recv_bytes(conn, timeout=RECV_TIMEOUT)
+                try:
+                    framed = transport.recv_bytes(conn, timeout=RECV_TIMEOUT)
+                except TimeoutError:
+                    console.print(
+                        f"[bob] chat receive timed out after {RECV_TIMEOUT:.0f}s; "
+                        f"closing session with '{peer_name}'."
+                    )
+                    break
                 try:
                     with channel_lock:
                         plaintext = channel.decrypt(framed)
