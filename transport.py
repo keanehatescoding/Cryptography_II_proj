@@ -21,6 +21,7 @@ handshake completes), this module treats both as hostile input:
 
 import json
 import struct
+import time
 
 from audit_log import EventCode, security_logger
 
@@ -50,20 +51,45 @@ def send_bytes(sock, data: bytes):
     sock.sendall(struct.pack(HEADER_FMT, len(data)) + data)
 
 
-def recv_exact(sock, n: int, timeout=None) -> bytes:
+def recv_exact(sock, n: int, timeout: float | None = None) -> bytes:
+    """Read exactly `n` bytes, optionally with a deadline.
+
+    `timeout` bounds the WHOLE read, not each recv() call: without that, a
+    peer trickling one byte at a time keeps resetting a per-call socket
+    timeout and can hold the reader forever (slowloris-style). The clock
+    starts when the first byte arrives, so waiting for the next frame on
+    an idle connection is still unbounded - only a read already in
+    progress is bounded. The socket's own timeout is restored on exit.
+    """
     buf = b""
-    while len(buf) < n:
-        if timeout is not None:
-            sock.settimeout(timeout)
-        chunk = sock.recv(n - len(buf))
-        if not chunk:
-            raise ConnectionError("Connection closed while reading.")
-        buf += chunk
-    return buf
+    deadline = None
+    original_timeout = sock.gettimeout() if timeout is not None else None
+    timeout_changed = False
+    try:
+        while len(buf) < n:
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        f"Timed out after {timeout}s reading {n} bytes "
+                        f"({len(buf)} received)."
+                    )
+                sock.settimeout(remaining)
+                timeout_changed = True
+            chunk = sock.recv(n - len(buf))
+            if not chunk:
+                raise ConnectionError("Connection closed while reading.")
+            if timeout is not None and deadline is None:
+                deadline = time.monotonic() + timeout
+            buf += chunk
+        return buf
+    finally:
+        if timeout_changed:
+            sock.settimeout(original_timeout)
 
 
-def recv_bytes(sock) -> bytes:
-    header = recv_exact(sock, HEADER_SIZE)
+def recv_bytes(sock, timeout: float | None = None) -> bytes:
+    header = recv_exact(sock, HEADER_SIZE, timeout=timeout)
     (length,) = struct.unpack(HEADER_FMT, header)
     if length > MAX_FRAME_SIZE:
         security_logger.security(
@@ -77,15 +103,15 @@ def recv_bytes(sock) -> bytes:
             f"MAX_FRAME_SIZE={MAX_FRAME_SIZE}; refusing to read it "
             f"(possible memory-exhaustion attempt)."
         )
-    return recv_exact(sock, length)
+    return recv_exact(sock, length, timeout=timeout)
 
 
 def send_json(sock, obj: dict):
     send_bytes(sock, json.dumps(obj).encode("utf-8"))
 
 
-def recv_json(sock) -> dict:
-    raw = recv_bytes(sock)
+def recv_json(sock, timeout: float | None = None) -> dict:
+    raw = recv_bytes(sock, timeout=timeout)
     try:
         return json.loads(raw.decode("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
