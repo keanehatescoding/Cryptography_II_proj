@@ -20,7 +20,7 @@ handshake completes), this module treats both as hostile input:
 """
 
 import json
-import select
+import selectors
 import struct
 import time
 
@@ -55,15 +55,17 @@ def send_bytes(sock, data: bytes):
 def _wait_readable(sock, timeout: float) -> bool:
     """Wait up to `timeout` seconds for `sock` to become readable.
 
-    Uses select() instead of sock.settimeout() on purpose: a socket's
+    Uses a selector instead of sock.settimeout() on purpose: a socket's
     timeout is shared with any concurrent sendall() on the same socket
     (the GUI sends file chunks from another thread while a receive is in
     flight), so changing it mid-send could truncate a frame under
-    backpressure. select() waits read-locally without touching that
-    state.
+    backpressure. A selector waits read-locally without touching that
+    state, and (unlike select.select) does not cap descriptors at
+    FD_SETSIZE.
     """
-    readable, _, _ = select.select([sock], [], [], timeout)
-    return bool(readable)
+    with selectors.DefaultSelector() as sel:
+        sel.register(sock, selectors.EVENT_READ)
+        return bool(sel.select(timeout))
 
 
 def _recv_exact(

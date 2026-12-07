@@ -45,14 +45,24 @@ class FakeClock:
         return next(self._times)
 
 
-class FakeSelect:
+class FakeSelector:
     def __init__(self, readable=True):
         self.readable = readable
         self.timeouts = []
+        self.registered = []
 
-    def __call__(self, rlist, wlist, xlist, timeout=None):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def register(self, sock, events):
+        self.registered.append((sock, events))
+
+    def select(self, timeout=None):
         self.timeouts.append(timeout)
-        return (list(rlist) if self.readable else [], [], [])
+        return [(1, 1)] if self.readable else []
 
 
 def patch_clock(monkeypatch, times):
@@ -60,8 +70,8 @@ def patch_clock(monkeypatch, times):
 
 
 def patch_select(monkeypatch, fake=None):
-    fake = fake or FakeSelect()
-    monkeypatch.setattr(transport.select, "select", fake)
+    fake = fake or FakeSelector()
+    monkeypatch.setattr(transport.selectors, "DefaultSelector", lambda: fake)
     return fake
 
 
@@ -101,7 +111,7 @@ def test_recv_exact_times_out_when_select_deadline_expires(monkeypatch):
     # surfaces as TimeoutError.
     sock = FakeSocket([b"a", b"b"])
     patch_clock(monkeypatch, [0.0, 0.2])
-    fake_select = patch_select(monkeypatch, FakeSelect(readable=False))
+    fake_select = patch_select(monkeypatch, FakeSelector(readable=False))
 
     with pytest.raises(TimeoutError):
         transport.recv_exact(sock, 2, timeout=1.0)
