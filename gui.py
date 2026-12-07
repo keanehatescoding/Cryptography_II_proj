@@ -780,7 +780,7 @@ class PeerWorker(threading.Thread):
     def _recv_loop(self):
         while not self._stop_event.is_set():
             try:
-                framed = transport.recv_bytes(self.sock)
+                framed = transport.recv_bytes(self.sock, timeout=self.RECV_TIMEOUT)
             except (ConnectionError, OSError):
                 return
             try:

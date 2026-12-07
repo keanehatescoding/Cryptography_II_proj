@@ -183,6 +183,9 @@ class ConsoleDispatcher:
 
 
 HANDSHAKE_TIMEOUT = 30.0
+# Same post-handshake bound the GUI uses: a peer may not hold a handler
+# slot forever by starting a frame and then trickling it (or going silent).
+RECV_TIMEOUT = 300.0
 MAX_CONCURRENT_HANDLERS = 16
 
 
@@ -233,6 +236,9 @@ def handle_connection(
         msg3 = HandshakeMessage3.from_wire(transport.recv_json(conn))
         channel = responder_finish(trust_store, state, msg3)
         limiter.record_success(ip)
+        # Clearing the socket timeout cannot cut short a concurrent
+        # sendall(); recv_bytes' read-local deadline (RECV_TIMEOUT)
+        # bounds both the idle wait for a frame and the frame itself.
         conn.settimeout(None)
 
         console.print("[bob] handshake complete - mutual authentication succeeded.")
@@ -251,7 +257,14 @@ def handle_connection(
         try:
             # --- Encrypted chat loop ---
             while True:
-                framed = transport.recv_bytes(conn)
+                try:
+                    framed = transport.recv_bytes(conn, timeout=RECV_TIMEOUT)
+                except TimeoutError:
+                    console.print(
+                        f"[bob] chat receive timed out after {RECV_TIMEOUT:.0f}s; "
+                        f"closing session with '{peer_name}'."
+                    )
+                    break
                 try:
                     with channel_lock:
                         plaintext = channel.decrypt(framed)

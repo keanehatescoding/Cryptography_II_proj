@@ -20,7 +20,9 @@ handshake completes), this module treats both as hostile input:
 """
 
 import json
+import select
 import struct
+import time
 
 from audit_log import EventCode, security_logger
 
@@ -50,20 +52,84 @@ def send_bytes(sock, data: bytes):
     sock.sendall(struct.pack(HEADER_FMT, len(data)) + data)
 
 
-def recv_exact(sock, n: int, timeout=None) -> bytes:
+def _wait_readable(sock, timeout: float) -> bool:
+    """Wait up to `timeout` seconds for `sock` to become readable.
+
+    Uses a readiness wait instead of sock.settimeout() on purpose: a
+    socket's timeout is shared with any concurrent sendall() on the same
+    socket (the GUI sends file chunks from another thread while a receive
+    is in flight), so changing it mid-send could truncate a frame under
+    backpressure. Waiting is read-local and allocates no descriptor:
+    poll() (where available) has no FD_SETSIZE cap, with select() as the
+    portable fallback. Both wake as soon as another thread shuts the
+    socket down, unlike an epoll-based selector, whose registration is
+    dropped when the socket is closed and can then sleep until the
+    deadline.
+
+    A socket closed by another thread (stop()) has fileno -1, so
+    register()/select() raise ValueError instead of the OSError recv()
+    used to raise. Convert that to ConnectionError so callers' existing
+    ConnectionError/OSError cleanup still runs.
+    """
+    try:
+        if hasattr(select, "poll"):
+            poller = select.poll()
+            poller.register(sock, select.POLLIN)
+            return bool(poller.poll(timeout * 1000))
+        readable, _, _ = select.select([sock], [], [], timeout)
+        return bool(readable)
+    except (ValueError, OSError) as e:
+        raise ConnectionError(
+            f"Socket closed while waiting to read: {e}"
+        ) from e
+
+
+def _recv_exact(
+    sock, n: int, deadline: float | None, timeout: float | None
+) -> tuple[bytes, float | None]:
+    """Read exactly `n` bytes, honoring an absolute monotonic deadline.
+
+    Returns `(data, deadline)`. If no deadline is given but `timeout`
+    is, the deadline starts now - so the wait for the first byte is
+    bounded too, and an idle peer cannot hold the reader indefinitely.
+    Passing a deadline in from a previous call charges both reads to
+    the same budget, which is what recv_bytes uses to bound a header
+    and its payload together.
+    """
+    if deadline is None and timeout is not None:
+        deadline = time.monotonic() + timeout
     buf = b""
     while len(buf) < n:
-        if timeout is not None:
-            sock.settimeout(timeout)
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not _wait_readable(sock, remaining):
+                raise TimeoutError(
+                    f"Timed out after {timeout}s reading {n} bytes "
+                    f"({len(buf)} received)."
+                )
         chunk = sock.recv(n - len(buf))
         if not chunk:
             raise ConnectionError("Connection closed while reading.")
         buf += chunk
-    return buf
+    return buf, deadline
 
 
-def recv_bytes(sock) -> bytes:
-    header = recv_exact(sock, HEADER_SIZE)
+def recv_exact(sock, n: int, timeout: float | None = None) -> bytes:
+    """Read exactly `n` bytes, optionally with a deadline.
+
+    `timeout` bounds the WHOLE read, not each recv() call: without that, a
+    peer trickling one byte at a time keeps resetting a per-call socket
+    timeout and can hold the reader forever (slowloris-style). The clock
+    starts on entry, before the first byte, so a peer that sends nothing
+    is bounded too. Waiting is read-local, so a concurrent sender's
+    socket timeout is never modified.
+    """
+    data, _ = _recv_exact(sock, n, None, timeout)
+    return data
+
+
+def recv_bytes(sock, timeout: float | None = None) -> bytes:
+    header, deadline = _recv_exact(sock, HEADER_SIZE, None, timeout)
     (length,) = struct.unpack(HEADER_FMT, header)
     if length > MAX_FRAME_SIZE:
         security_logger.security(
@@ -77,15 +143,16 @@ def recv_bytes(sock) -> bytes:
             f"MAX_FRAME_SIZE={MAX_FRAME_SIZE}; refusing to read it "
             f"(possible memory-exhaustion attempt)."
         )
-    return recv_exact(sock, length)
+    payload, _ = _recv_exact(sock, length, deadline, timeout)
+    return payload
 
 
 def send_json(sock, obj: dict):
     send_bytes(sock, json.dumps(obj).encode("utf-8"))
 
 
-def recv_json(sock) -> dict:
-    raw = recv_bytes(sock)
+def recv_json(sock, timeout: float | None = None) -> dict:
+    raw = recv_bytes(sock, timeout=timeout)
     try:
         return json.loads(raw.decode("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
