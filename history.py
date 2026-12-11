@@ -17,7 +17,16 @@ feature outright rather than pretending otherwise.
 File format (one per local identity, ./gui_keys/{name}_history.enc),
 v2 - an append-only sequence of independently encrypted records:
     [8-byte magic "ECHIST02"][16-byte scrypt salt]
-    then records of [4-byte BE length][12-byte nonce][ciphertext+tag]
+    then records of [4-byte BE length][12-byte nonce]
+                     [16-byte header tag][ciphertext+tag]
+where length covers the nonce, header tag, and ciphertext that follow
+it. The header tag is an HMAC, under a key derived from the history
+key, over the identity name, sequence number, length, and nonce - so
+the framing header is authenticated independently of the body. That
+distinguishes a genuine crash-torn final record (authenticated header,
+incomplete body: discarded on load, truncated by the next append) from
+a tampered length field (header tag fails: the file is corrupt and
+load raises rather than silently dropping the records after it).
 Record 0 is a genesis record encrypting a known sentinel (so a wrong
 passphrase fails on load even for an empty history); each following
 record is one {ts, peer, direction, text} entry as JSON. Every record's
@@ -25,12 +34,14 @@ AAD binds it to the identity name and its sequence number, so records
 can't be swapped between identities, reordered, or dropped from the
 middle without detection on load. An append writes exactly one new
 record (O(1) in the history size) instead of re-encrypting the whole
-file. A crash mid-append can leave a partial final record; load ignores
-that trailing partial record and the next append truncates it away, so
-already-durable entries survive. (Dropping whole trailing records at a
-record boundary is inherently undetectable in an append-only log with
-no external state - accepted residual risk, documented here rather
-than hidden.)
+file. Multiple EncryptedHistory instances for the same path (e.g. tabs
+sharing one identity) coordinate through a shared per-path lock and
+reconcile their cached sequence/offset against the file before
+appending, so one writer never truncates another's valid records; only
+a verified partial tail is ever truncated away. (Dropping whole
+trailing records at a record boundary is inherently undetectable in an
+append-only log with no external state - accepted residual risk,
+documented here rather than hidden.)
 
 Legacy files ([16-byte salt][12-byte nonce][ciphertext+tag] of one JSON
 array, same AAD-by-identity-name scheme) still load; the first append
@@ -47,12 +58,20 @@ O_APPEND write of the framed record. File transfers are not recorded
 here, only text messages - see gui.py.
 """
 
+import hashlib
+import hmac
 import json
 import os
 import struct
 import threading
 import time
 from pathlib import Path
+from typing import ClassVar
+
+try:
+    import fcntl
+except ImportError:  # non-POSIX: per-path threading lock still applies
+    fcntl = None
 
 import crypto_utils as cu
 
@@ -61,7 +80,15 @@ NONCE_SIZE = 12
 MAGIC = b"ECHIST02"
 GENESIS_PLAINTEXT = b'{"history_format":2}'
 _TAG_SIZE = 16  # AES-GCM authentication tag appended to each ciphertext
+_HEADER_TAG_SIZE = 16  # truncated HMAC-SHA256 over the framing header
 _LEN = struct.Struct(">I")
+# Framing header: [length][nonce][header tag]. A record is only treated
+# as a crash-torn partial tail without a body authentication failure when
+# either fewer than _HEADER_SIZE bytes remain (a fragment no complete
+# record header fits in) or these header bytes verify and the body is
+# incomplete.
+_HEADER_SIZE = _LEN.size + NONCE_SIZE + _HEADER_TAG_SIZE
+_MIN_BODY = NONCE_SIZE + _HEADER_TAG_SIZE + _TAG_SIZE
 
 
 class HistoryUnavailable(Exception):
@@ -70,6 +97,23 @@ class HistoryUnavailable(Exception):
 
 
 class EncryptedHistory:
+    # One lock per history file path, shared by every instance in this
+    # process. GUI tabs that each hold their own EncryptedHistory for the
+    # same identity otherwise append with stale cached sequence numbers
+    # and offsets and can truncate each other's records (see append()).
+    _path_locks: ClassVar[dict] = {}
+    _path_locks_guard = threading.Lock()
+
+    @classmethod
+    def _lock_for_path(cls, path: Path) -> threading.RLock:
+        key = str(path.resolve())
+        with cls._path_locks_guard:
+            lock = cls._path_locks.get(key)
+            if lock is None:
+                lock = threading.RLock()
+                cls._path_locks[key] = lock
+            return lock
+
     def __init__(
         self,
         path: Path,
@@ -96,6 +140,12 @@ class EncryptedHistory:
         self._on_disk_v2 = on_disk_v2
         self._next_seq = next_seq
         self._valid_end = valid_end
+        # Separate MAC key for record headers, derived from (not equal to)
+        # the AES-GCM key, so the length field can be authenticated on
+        # its own before it is trusted to locate the record body.
+        self._header_key = hmac.new(
+            key, b"ECHIST02 record-header tag", hashlib.sha256
+        ).digest()
 
     def _aad(self, seq: int) -> bytes:
         return (
@@ -104,12 +154,103 @@ class EncryptedHistory:
             + seq.to_bytes(8, "big")
         )
 
+    def _header_tag(self, seq: int, length: int, nonce: bytes) -> bytes:
+        msg = self._aad(seq) + b"\x00" + _LEN.pack(length) + nonce
+        return hmac.new(
+            self._header_key, msg, hashlib.sha256
+        ).digest()[:_HEADER_TAG_SIZE]
+
     def _frame(self, seq: int, plaintext: bytes) -> bytes:
         nonce = cu.random_bytes(NONCE_SIZE)
         ciphertext = cu.aes_gcm_encrypt(
             self._key, nonce, plaintext, aad=self._aad(seq)
         )
-        return _LEN.pack(NONCE_SIZE + len(ciphertext)) + nonce + ciphertext
+        length = NONCE_SIZE + _HEADER_TAG_SIZE + len(ciphertext)
+        return (
+            _LEN.pack(length)
+            + nonce
+            + self._header_tag(seq, length, nonce)
+            + ciphertext
+        )
+
+    def _parse_record(self, raw: bytes, offset: int, seq: int):
+        """Decrypt the record at `offset` for sequence `seq`.
+
+        Returns (plaintext, next_offset), or None if the record is a
+        crash-torn partial tail: either fewer than _HEADER_SIZE bytes
+        remain (no complete header, hence no complete record, fits), or
+        the header tag verifies - authenticating `length` - but the
+        body it announces is incomplete. Raises ValueError if a record
+        whose header bytes are fully present fails header or body
+        authentication: that is tampering/corruption, not a torn write,
+        and must not be silently treated as a discardable tail."""
+        remaining = len(raw) - offset
+        if remaining < _HEADER_SIZE:
+            return None
+        (length,) = _LEN.unpack_from(raw, offset)
+        body = offset + _LEN.size
+        nonce = raw[body : body + NONCE_SIZE]
+        header_tag = raw[
+            body + NONCE_SIZE : body + NONCE_SIZE + _HEADER_TAG_SIZE
+        ]
+        expected = self._header_tag(seq, length, nonce)
+        if not hmac.compare_digest(header_tag, expected):
+            raise ValueError(
+                "History file is corrupt (record header authentication failed)."
+            )
+        if length < _MIN_BODY:
+            raise ValueError("History file is corrupt (bad record length).")
+        end = body + length
+        if end > len(raw):
+            return None  # authenticated header, torn body
+        ciphertext = raw[body + NONCE_SIZE + _HEADER_TAG_SIZE : end]
+        try:
+            plaintext = cu.aes_gcm_decrypt(
+                self._key, nonce, ciphertext, aad=self._aad(seq)
+            )
+        except Exception as e:
+            raise ValueError(
+                f"Wrong passphrase or corrupt history file: {e}"
+            ) from e
+        return plaintext, end
+
+    @staticmethod
+    def _decode_entry(plaintext: bytes, seq: int) -> dict:
+        try:
+            return json.loads(plaintext.decode("utf-8"))
+        except Exception as e:
+            raise ValueError(
+                f"History file is corrupt (bad entry {seq}): {e}"
+            ) from e
+
+    def _parse_v2(self, raw: bytes):
+        """Parse a whole v2 file. Returns (entries, next_seq, valid_end),
+        where valid_end is the offset just past the last complete record
+        (the start of a verified partial tail, or len(raw)). Raises
+        ValueError on any corrupt/tampered record."""
+        header = len(MAGIC) + SALT_SIZE
+        if len(raw) < header:
+            raise ValueError("History file is corrupt (too short).")
+        if raw[len(MAGIC) : header] != self._salt:
+            raise ValueError(
+                "History file was created with a different salt; reload it."
+            )
+        genesis = self._parse_record(raw, header, 0)
+        if genesis is None:
+            raise ValueError("History file is corrupt (missing genesis record).")
+        sentinel, offset = genesis
+        if sentinel != GENESIS_PLAINTEXT:
+            raise ValueError("History file is corrupt (bad genesis record).")
+        entries = []
+        seq = 1
+        while offset < len(raw):
+            record = self._parse_record(raw, offset, seq)
+            if record is None:
+                break  # verified partial tail; valid_end stays at its start
+            plaintext, offset = record
+            entries.append(self._decode_entry(plaintext, seq))
+            seq += 1
+        return entries, seq, offset
 
     @classmethod
     def load(cls, name: str, directory: str, passphrase: str) -> "EncryptedHistory":
@@ -154,51 +295,13 @@ class EncryptedHistory:
             raise ValueError("History file is corrupt (too short).")
         salt = raw[len(MAGIC) : header]
         key = cu.derive_key_from_passphrase(passphrase, salt)
-        # Probe with a throwaway instance so record AADs use the same code
-        # path as writing.
+        # Probe with a throwaway instance so record parsing uses the same
+        # code path as writing.
         probe = cls(path, name, key, salt)
-
-        def read_record(offset: int):
-            """(nonce, ciphertext, next_offset), or None if the record at
-            `offset` is incomplete (crash mid-append left a partial tail)."""
-            if offset + _LEN.size > len(raw):
-                return None
-            (length,) = _LEN.unpack_from(raw, offset)
-            if length < NONCE_SIZE + _TAG_SIZE:
-                raise ValueError("History file is corrupt (bad record length).")
-            end = offset + _LEN.size + length
-            if end > len(raw):
-                return None
-            body = offset + _LEN.size
-            return raw[body : body + NONCE_SIZE], raw[body + NONCE_SIZE : end], end
-
-        genesis = read_record(header)
-        if genesis is None:
-            raise ValueError("History file is corrupt (missing genesis record).")
-        nonce, ciphertext, offset = genesis
-        try:
-            sentinel = cu.aes_gcm_decrypt(key, nonce, ciphertext, aad=probe._aad(0))
-        except Exception as e:
-            raise ValueError(f"Wrong passphrase or corrupt history file: {e}") from e
-        if sentinel != GENESIS_PLAINTEXT:
-            raise ValueError("History file is corrupt (bad genesis record).")
-
-        entries = []
-        seq = 1
-        while offset < len(raw):
-            record = read_record(offset)
-            if record is None:
-                break  # partial tail from a crash mid-append; see docstring
-            nonce, ciphertext, offset = record
-            try:
-                plaintext = cu.aes_gcm_decrypt(key, nonce, ciphertext, aad=probe._aad(seq))
-            except Exception as e:
-                raise ValueError(f"Wrong passphrase or corrupt history file: {e}") from e
-            entries.append(json.loads(plaintext.decode("utf-8")))
-            seq += 1
+        entries, next_seq, valid_end = probe._parse_v2(raw)
         return cls(
             path, name, key, salt, entries=entries,
-            on_disk_v2=True, next_seq=seq, valid_end=offset,
+            on_disk_v2=True, next_seq=next_seq, valid_end=valid_end,
         )
 
     def for_peer(self, peer_name: str) -> list:
@@ -211,13 +314,25 @@ class EncryptedHistory:
         history that's only written on a clean exit would lose everything
         from a crash or a killed process. Callable from either the GUI
         thread (outbound sends) or the worker thread (inbound messages);
-        the lock keeps a send racing a receive from corrupting the
-        in-memory list or interleaving two file writes."""
+        the per-instance lock keeps a send racing a receive on this
+        instance from corrupting the in-memory list, and the shared
+        per-path lock (plus on-disk reconciliation in `_append_record`)
+        keeps separate instances for the same file - e.g. two tabs
+        sharing one identity - from interleaving writes or truncating
+        each other's records with stale cached offsets."""
         with self._lock:
             entry = {"ts": time.time(), "peer": peer_name, "direction": direction, "text": text}
-            if self._on_disk_v2 and self._path.exists():
-                self._append_record(entry)
-            else:
+            with type(self)._lock_for_path(self._path):
+                if not self._on_disk_v2:
+                    # Another instance may have created/migrated the v2
+                    # file since this one loaded a missing/legacy file.
+                    # Adopt its on-disk state instead of overwriting it
+                    # with our stale entries via a whole-file rewrite.
+                    self._adopt_on_disk_v2()
+                if self._on_disk_v2 and self._path.exists():
+                    self._append_record(entry)
+                    self._entries.append(entry)
+                    return
                 # First ever write, or a loaded legacy blob: one whole-file
                 # v2 write (initial creation / one-time migration).
                 self._entries.append(entry)
@@ -226,56 +341,150 @@ class EncryptedHistory:
                 except Exception:
                     self._entries.pop()
                     raise
-                return
-            self._entries.append(entry)
+
+    def _adopt_on_disk_v2(self):
+        """If the file on disk is now v2 (created/migrated by another
+        writer since this instance loaded), parse it and adopt its
+        entries/sequence/offset as our own. Raises ValueError if it
+        cannot be parsed with this instance's key (e.g. a writer that
+        generated a different salt for a then-missing file) rather than
+        letting the caller overwrite that writer's records."""
+        try:
+            raw = self._path.read_bytes()
+        except FileNotFoundError:
+            return
+        if not raw.startswith(MAGIC):
+            return
+        entries, next_seq, valid_end = self._parse_v2(raw)
+        self._entries = list(entries)
+        self._next_seq = next_seq
+        self._valid_end = valid_end
+        self._on_disk_v2 = True
+
+    @staticmethod
+    def _read_at(fd: int, offset: int, length: int) -> bytes:
+        chunks = []
+        while length > 0:
+            if hasattr(os, "pread"):
+                chunk = os.pread(fd, length, offset)
+            else:  # non-POSIX fallback; O_APPEND writes ignore the offset
+                os.lseek(fd, offset, os.SEEK_SET)
+                chunk = os.read(fd, length)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            offset += len(chunk)
+            length -= len(chunk)
+        return b"".join(chunks)
+
+    def _sync_from_fd(self, fd: int, size: int):
+        """Reconcile cached (entries, _next_seq, _valid_end) with the
+        file behind `fd`, which another writer may have appended to
+        since this instance loaded/last appended. Parses into locals
+        first and only commits on success, so a corrupt tail raises
+        ValueError with this instance's state (and the file) untouched.
+        A verified partial tail is reported via _valid_end pointing at
+        its start, never silently swallowed past valid records."""
+        if self._valid_end is not None and 0 < self._valid_end < size:
+            base = self._valid_end
+            tail = self._read_at(fd, base, size - base)
+            offset = 0
+            seq = self._next_seq
+            extra = []
+            while offset < len(tail):
+                record = self._parse_record(tail, offset, seq)
+                if record is None:
+                    break  # verified partial tail from another writer
+                plaintext, offset = record
+                extra.append(self._decode_entry(plaintext, seq))
+                seq += 1
+            self._entries = [*self._entries, *extra]
+            self._next_seq = seq
+            self._valid_end = base + offset
+            return
+        raw = self._read_at(fd, 0, size)
+        if not raw.startswith(MAGIC):
+            raise ValueError(
+                "History file changed format on disk; reload it before appending."
+            )
+        entries, next_seq, valid_end = self._parse_v2(raw)
+        self._entries = list(entries)
+        self._next_seq = next_seq
+        self._valid_end = valid_end
 
     def _append_record(self, entry: dict):
-        """Append exactly one framed entry record - O(1), existing bytes
-        are never rewritten. Caller holds the lock and only records the
-        entry in memory after this succeeds."""
-        record = self._frame(self._next_seq, json.dumps(entry).encode("utf-8"))
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self._path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            if self._valid_end is not None and os.fstat(fd).st_size > self._valid_end:
-                os.ftruncate(fd, self._valid_end)  # drop crash-torn partial tail
-            view = memoryview(record)
-            while view:
-                view = view[os.write(fd, view):]
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.chmod(self._path, 0o600)
-        self._next_seq += 1
-        self._valid_end = (self._valid_end or 0) + len(record)
+        """Append exactly one framed entry record - O(1) when this
+        instance is the only writer, existing bytes are never rewritten.
+        Caller holds the instance lock and the per-path lock; records
+        the entry in memory only after this succeeds. Before writing,
+        the cached sequence/offset are reconciled against the actual
+        file (which another writer may have grown), and bytes past the
+        reconciled _valid_end are truncated only when reconciliation
+        verified them as a partial tail - another writer's complete
+        records are adopted, never cut."""
+        with type(self)._lock_for_path(self._path):
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(self._path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
+            try:
+                if fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                size = os.fstat(fd).st_size
+                if self._valid_end is None or size != self._valid_end:
+                    self._sync_from_fd(fd, size)
+                    size = os.fstat(fd).st_size
+                if self._valid_end is None:  # unreachable after a sync
+                    raise ValueError("History file is corrupt (no valid end).")
+                record = self._frame(
+                    self._next_seq, json.dumps(entry).encode("utf-8")
+                )
+                if size > self._valid_end:
+                    # _sync_from_fd succeeded, so everything past
+                    # _valid_end is a verified partial tail.
+                    os.ftruncate(fd, self._valid_end)
+                    size = self._valid_end
+                elif size < self._valid_end:
+                    raise ValueError("History file shrank unexpectedly; reload it.")
+                view = memoryview(record)
+                while view:
+                    view = view[os.write(fd, view) :]
+                os.fsync(fd)
+                appended_end = size + len(record)
+            finally:
+                os.close(fd)
+            os.chmod(self._path, 0o600)
+            self._next_seq += 1
+            self._valid_end = appended_end
 
     def _write_all_v2(self):
         """Rewrite the whole file in v2 format via temp-file + atomic
         rename. Only used for initial creation and legacy migration -
-        steady-state appends go through `_append_record`."""
-        payload = bytearray(MAGIC + self._salt)
-        payload += self._frame(0, GENESIS_PLAINTEXT)
-        for seq, entry in enumerate(self._entries, start=1):
-            payload += self._frame(seq, json.dumps(entry).encode("utf-8"))
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = self._path.with_name(self._path.name + ".tmp")
-        tmp_path.unlink(missing_ok=True)
-        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            f = os.fdopen(fd, "wb")
-            fd = -1  # ownership transfers to the file object on success
-            with f:
-                f.write(bytes(payload))
-                f.flush()
-                os.fsync(f.fileno())
-        finally:
-            if fd != -1:
-                os.close(fd)
-        os.replace(tmp_path, self._path)
-        os.chmod(self._path, 0o600)
-        self._on_disk_v2 = True
-        self._next_seq = len(self._entries) + 1
-        self._valid_end = len(payload)
+        steady-state appends go through `_append_record`. Runs under
+        the shared per-path lock so concurrent instances cannot race
+        the shared temp name or rename over each other's rewrite."""
+        with type(self)._lock_for_path(self._path):
+            payload = bytearray(MAGIC + self._salt)
+            payload += self._frame(0, GENESIS_PLAINTEXT)
+            for seq, entry in enumerate(self._entries, start=1):
+                payload += self._frame(seq, json.dumps(entry).encode("utf-8"))
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self._path.with_name(self._path.name + ".tmp")
+            tmp_path.unlink(missing_ok=True)
+            fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                f = os.fdopen(fd, "wb")
+                fd = -1  # ownership transfers to the file object on success
+                with f:
+                    f.write(bytes(payload))
+                    f.flush()
+                    os.fsync(f.fileno())
+            finally:
+                if fd != -1:
+                    os.close(fd)
+            os.replace(tmp_path, self._path)
+            os.chmod(self._path, 0o600)
+            self._on_disk_v2 = True
+            self._next_seq = len(self._entries) + 1
+            self._valid_end = len(payload)
 
     # Backwards-compatible alias: whole-file rewrite is now v2-only.
     def _save(self):
