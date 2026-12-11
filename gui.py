@@ -800,7 +800,11 @@ class PeerWorker(threading.Thread):
             return
         try:
             self.history.append(self.peer_name, direction, text)
-        except OSError as e:
+        except (OSError, ValueError) as e:
+            # ValueError covers a corrupt/unauthenticatable on-disk
+            # record found while reconciling with another writer: like a
+            # disk error, disable history rather than kill the session,
+            # and leave the suspect file untouched for a later reload.
             self.history = None
             self.emit("status", text=f"Chat history disabled: {e}")
 

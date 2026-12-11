@@ -366,8 +366,12 @@ real protection. With history on, each local identity's log
 derived from the passphrase via scrypt (deliberately slow/memory-hard,
 unlike the HKDF used for the handshake's high-entropy session keys - a
 human passphrase needs a KDF that resists brute-forcing, not just
-whitening), and every append is written via a temp-file-then-rename so a
-crash mid-save can't corrupt history that was already durable. On
+whitening). History is stored as a sequence of individually encrypted
+records, so each append writes only the new message's record (a crash
+mid-append can at worst tear that last record, which load discards -
+already-durable entries are never touched; see `history.py` for the
+format, the legacy whole-blob migration, and the residual
+trailing-record-truncation caveat). On
 reconnecting to a peer you've talked to before, the prior conversation is
 replayed into the chat window before the new session's messages. File
 transfers aren't recorded, only text messages.
