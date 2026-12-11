@@ -129,6 +129,11 @@ class EncryptedHistory:
         self._identity_name = identity_name
         self._key = key
         self._salt = salt
+        # Set only for an instance that loaded a not-yet-created file
+        # (see load/_adopt_on_disk_v2): if another instance creates the
+        # file first with a different salt, this is what lets us derive
+        # and authenticate the on-disk key before adopting it.
+        self._passphrase = None
         self._entries = entries if entries is not None else []
         self._lock = threading.Lock()
         # On-disk format state. `_on_disk_v2` is False for a not-yet-created
@@ -269,7 +274,13 @@ class EncryptedHistory:
         if not path.exists():
             salt = cu.random_bytes(SALT_SIZE)
             key = cu.derive_key_from_passphrase(passphrase, salt)
-            return cls(path, name, key, salt, entries=[])
+            instance = cls(path, name, key, salt, entries=[])
+            # Kept only until a file appears: another instance opened on
+            # the same missing path may create it first with its own salt,
+            # and adopting that file needs the passphrase to re-derive its
+            # key (see _adopt_on_disk_v2).
+            instance._passphrase = passphrase
+            return instance
 
         raw = path.read_bytes()
         if raw.startswith(MAGIC):
@@ -345,17 +356,32 @@ class EncryptedHistory:
     def _adopt_on_disk_v2(self):
         """If the file on disk is now v2 (created/migrated by another
         writer since this instance loaded), parse it and adopt its
-        entries/sequence/offset as our own. Raises ValueError if it
-        cannot be parsed with this instance's key (e.g. a writer that
-        generated a different salt for a then-missing file) rather than
-        letting the caller overwrite that writer's records."""
+        entries/sequence/offset as our own. If it was created with a
+        different salt than ours (another instance won the first-write
+        race for a then-missing file), re-derive the on-disk key from
+        the remembered passphrase and authenticate the file before
+        adopting it. Raises ValueError if it cannot be authenticated -
+        a wrong passphrase or corrupt file is never overwritten."""
         try:
             raw = self._path.read_bytes()
         except FileNotFoundError:
             return
         if not raw.startswith(MAGIC):
             return
-        entries, next_seq, valid_end = self._parse_v2(raw)
+        header = len(MAGIC) + SALT_SIZE
+        if len(raw) < header:
+            raise ValueError("History file is corrupt (too short).")
+        salt = raw[len(MAGIC) : header]
+        if salt != self._salt and self._passphrase is not None:
+            key = cu.derive_key_from_passphrase(self._passphrase, salt)
+            probe = type(self)(self._path, self._identity_name, key, salt)
+            entries, next_seq, valid_end = probe._parse_v2(raw)
+            self._salt = salt
+            self._key = key
+            self._header_key = probe._header_key
+        else:
+            entries, next_seq, valid_end = self._parse_v2(raw)
+        self._passphrase = None
         self._entries = list(entries)
         self._next_seq = next_seq
         self._valid_end = valid_end
@@ -398,7 +424,9 @@ class EncryptedHistory:
                 plaintext, offset = record
                 extra.append(self._decode_entry(plaintext, seq))
                 seq += 1
-            self._entries = [*self._entries, *extra]
+            # Parsing succeeded: extend in place instead of copying the
+            # whole cache (keeps alternating appends from being O(n^2)).
+            self._entries.extend(extra)
             self._next_seq = seq
             self._valid_end = base + offset
             return

@@ -479,6 +479,33 @@ def test_history_write_failure_disables_history_without_killing_the_session(monk
     assert events[0]["session_id"] == worker.session_id
 
 
+def test_history_validation_failure_disables_history_without_killing_the_session():
+    """A corrupt/unauthenticatable record found while reconciling with
+    another writer raises ValueError from EncryptedHistory.append; that
+    must disable history like a disk error instead of escaping the recv
+    loop and tearing the chat session down."""
+    worker = gui.PeerWorker("alice6", "connect", "127.0.0.1", 8000, queue.Queue())
+    worker.peer_name = "bob6"
+
+    class CorruptHistory:
+        def append(self, peer_name, direction, text):
+            raise ValueError("History file is corrupt (record header authentication failed).")
+
+    worker.history = CorruptHistory()
+    worker._append_history("received", "this should not crash anything")
+
+    assert worker.history is None, "history must be disabled after a validation failure"
+    events = []
+    while True:
+        try:
+            events.append(worker.events.get_nowait())
+        except queue.Empty:
+            break
+    assert len(events) == 1
+    assert events[0]["kind"] == "status"
+    assert events[0]["text"].startswith("Chat history disabled: History file is corrupt")
+
+
 def test_host_worker_closes_its_rate_limiter_on_stop(tmp_path, monkeypatch):
     """Regression test: PeerWorker.run() creates a SQLiteRateLimiter (for
     role="host") but had no matching close() on any exit path - repeated

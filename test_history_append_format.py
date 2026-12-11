@@ -171,6 +171,26 @@ def test_two_writers_do_not_truncate_each_others_records(tmp_path):
     assert [e["text"] for e in b.for_peer("bob")] == ["seed", "x", "y" * 64]
 
 
+def test_instances_loaded_before_first_write_can_both_append(tmp_path):
+    """Two instances may load the same missing file before either writes.
+    The loser of the first-write race must adopt the winner's salt/key
+    (authenticating the file) instead of failing every append with a
+    salt mismatch."""
+    a = _load(tmp_path)
+    b = _load(tmp_path)
+
+    a.append("bob", "sent", "from a")
+    b.append("bob", "sent", "from b")
+
+    # b adopted a's record before appending its own; a's cache only
+    # catches up on its next append (same as the other writer tests).
+    assert [e["text"] for e in b.for_peer("bob")] == ["from a", "from b"]
+    assert [e["text"] for e in _load(tmp_path).for_peer("bob")] == [
+        "from a",
+        "from b",
+    ]
+
+
 def test_concurrent_writers_on_two_instances_all_land(tmp_path):
     """GUI workers run on separate threads with separate instances;
     concurrent appends must serialize and all survive on disk."""
