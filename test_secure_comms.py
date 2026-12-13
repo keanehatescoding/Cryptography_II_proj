@@ -923,6 +923,55 @@ def test_forged_rekey_packet_does_not_corrupt_channel_state():
     assert bob_channel.decrypt(ct) == b"still works"
 
 
+def _forged_frame(counter: int) -> bytes:
+    """A no-rekey frame with a bogus ciphertext/tag: passes the freshness
+    check for any not-yet-seen counter, but cannot pass GCM verification
+    (the forger has no valid message key)."""
+    aad = bytes([SecureChannel.FLAG_NO_REKEY]) + counter.to_bytes(8, "big")
+    return aad + b"\x00" * 48
+
+
+def test_forged_packet_does_not_burn_future_message_key():
+    """Regression test, non-rekey counterpart of
+    test_forged_rekey_packet_does_not_corrupt_channel_state: a forged
+    no-rekey frame naming a future counter must not consume that
+    counter's message key. decrypt() used to call key_for() on the LIVE
+    receiving chain before checking the GCM tag, so stepping the chain
+    to the forged counter permanently burned the legitimate message
+    that later arrived at that counter (ChainDesync), letting one
+    injected garbage frame kill a real message."""
+    alice, bob, alice_trust, bob_trust = make_pinned_pair()
+    alice_channel, bob_channel = do_handshake(alice, bob, alice_trust, bob_trust)
+
+    with pytest.raises(TamperError):
+        bob_channel.decrypt(_forged_frame(counter=2))
+
+    # The legitimate messages at counters 0, 1 and the forged 2 must
+    # all still decrypt.
+    for i in range(3):
+        msg = f"message {i}".encode()
+        assert bob_channel.decrypt(alice_channel.encrypt(msg)) == msg
+
+
+def test_forged_packet_does_not_burn_cached_skipped_key():
+    """Same bug, via the skipped-key cache: after an out-of-order
+    delivery caches the key for counter 0, a forged frame naming
+    counter 0 must not pop and discard that cached key before its GCM
+    tag fails - the legitimate (reordered) message at counter 0 must
+    still decrypt afterwards."""
+    alice, bob, alice_trust, bob_trust = make_pinned_pair()
+    alice_channel, bob_channel = do_handshake(alice, bob, alice_trust, bob_trust)
+
+    ct0 = alice_channel.encrypt(b"first")
+    ct1 = alice_channel.encrypt(b"second")
+    assert bob_channel.decrypt(ct1) == b"second"  # caches counter 0's key
+
+    with pytest.raises(TamperError):
+        bob_channel.decrypt(_forged_frame(counter=0))
+
+    assert bob_channel.decrypt(ct0) == b"first"
+
+
 def test_padding_round_trips_for_various_sizes():
     for size in (0, 1, 5, 31, 32, 33, 100, 1000, 8192, 8193, 20000):
         original = bytes(range(256)) * (size // 256 + 1)

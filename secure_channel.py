@@ -272,9 +272,22 @@ class SecureChannel:
             chain = self._recv_chains[chain_start]
             local_counter = counter - chain_start
 
+        # key_for() mutates the chain (steps it forward, pops a cached
+        # skipped key) *before* the GCM tag is checked below, and for
+        # the non-rekey path `chain` is the LIVE chain, not a disposable
+        # pending one like above. Without rollback, a forged frame
+        # naming a future (or cached-skipped) counter would burn that
+        # counter's message key even though its tag fails - the
+        # legitimate message at that counter could then never decrypt.
+        # Snapshot first and restore on every failure path, so an
+        # unauthenticated frame leaves no trace on the chain at all;
+        # the chain advance is only committed (by not restoring) once
+        # authentication succeeds, at the bottom of this method.
+        chain_snapshot = chain._snapshot()
         try:
             message_key = chain.key_for(local_counter)
         except ChainDesync as e:
+            chain._restore(chain_snapshot)
             security_logger.security(
                 EventCode.CHAIN_DESYNC,
                 "receiving chain desynchronized",
@@ -287,6 +300,7 @@ class SecureChannel:
         try:
             payload = cu.aes_gcm_decrypt(message_key, nonce, ciphertext, aad)
         except InvalidTag:
+            chain._restore(chain_snapshot)
             security_logger.security(
                 EventCode.TAMPER_DETECTED,
                 "GCM authentication tag mismatch",
@@ -300,6 +314,7 @@ class SecureChannel:
         try:
             plaintext = padding.unpad(payload) if self._pad_messages else payload
         except padding.PaddingError as e:
+            chain._restore(chain_snapshot)
             security_logger.security(
                 EventCode.TAMPER_DETECTED,
                 "invalid padding after decryption",

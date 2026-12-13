@@ -157,6 +157,25 @@ class ReceivingChain:
         self._evict_excess_skipped()
         return message_key
 
+    def _snapshot(self):
+        """Capture this chain's full mutable state (chain key, next
+        counter, cached skipped keys). SecureChannel.decrypt() snapshots
+        before deriving a key for a not-yet-authenticated frame and
+        restores on authentication failure, so that a forged frame
+        cannot burn the message key it named - key_for() stepping the
+        chain forward, or popping a cached skipped key, would otherwise
+        permanently destroy a legitimate message's key even though the
+        frame that caused it fails GCM verification. The chain key is
+        immutable bytes and the skipped dict's values are too, so a
+        shallow dict copy is a complete snapshot."""
+        return (self._chain_key, self._next_counter, dict(self._skipped))
+
+    def _restore(self, snapshot):
+        """Undo every mutation key_for() made since the matching
+        _snapshot(): chain position, cached skipped keys, and step
+        cache evictions all revert."""
+        self._chain_key, self._next_counter, self._skipped = snapshot
+
     def _evict_excess_skipped(self):
         # Bound memory: never hold more skipped keys than MAX_SKIP, even
         # if a peer never follows up on some very old skipped counters.
