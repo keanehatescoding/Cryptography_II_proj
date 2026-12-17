@@ -11,6 +11,7 @@ Run with:  python3 -m pytest test_gui_file_transfer.py -v
 """
 
 import hashlib
+import json
 import queue
 
 import gui
@@ -130,6 +131,29 @@ def test_malformed_file_offer_bad_id_or_hash_is_rejected(tmp_path, monkeypatch):
     events = drain(worker)
     assert len(events) == 3
     assert all(e == {"kind": "security_alert", "text": "Received a malformed file offer."} for e in events)
+    assert worker._inbound_transfers == {}
+
+
+def test_malformed_file_offer_non_string_or_whitespace_digest_is_rejected(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path, monkeypatch)
+    file_id = b"0123456789abcdef"
+
+    # Non-string digest (JSON number) must be rejected before normalization.
+    non_string = json.dumps(
+        {"id": file_id.hex(), "name": "note.txt", "size": 10, "sha256": 10**63}
+    ).encode("utf-8")
+    worker._handle_plaintext(bytes([gui.MSG_FILE_OFFER]) + non_string)
+
+    # 64-char digest containing spaces must be rejected (bytes.fromhex would accept it).
+    worker._handle_plaintext(
+        gui._encode_file_offer(file_id, "note.txt", 10, "00" * 31 + "  ")
+    )
+
+    events = drain(worker)
+    assert events == [
+        {"kind": "security_alert", "text": "Received a malformed file offer."},
+        {"kind": "security_alert", "text": "Received a malformed file offer."},
+    ]
     assert worker._inbound_transfers == {}
 
 
