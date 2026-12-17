@@ -830,8 +830,16 @@ class PeerWorker(threading.Thread):
             file_id = bytes.fromhex(meta["id"])
             name = str(meta["name"])
             size = int(meta["size"])
-            sha256_hex = str(meta["sha256"])
+            sha256_hex = str(meta["sha256"]).lower()
         except (json.JSONDecodeError, KeyError, ValueError, UnicodeDecodeError):
+            self.emit("security_alert", text="Received a malformed file offer.")
+            return
+        if len(file_id) != 16 or len(sha256_hex) != 64:
+            self.emit("security_alert", text="Received a malformed file offer.")
+            return
+        try:
+            bytes.fromhex(sha256_hex)
+        except ValueError:
             self.emit("security_alert", text="Received a malformed file offer.")
             return
         if size > MAX_FILE_SIZE:
