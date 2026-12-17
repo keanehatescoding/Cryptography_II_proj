@@ -11,6 +11,7 @@ Run with:  python3 -m pytest test_gui_file_transfer.py -v
 """
 
 import hashlib
+import json
 import queue
 
 import gui
@@ -118,12 +119,50 @@ def test_malformed_file_offer_is_rejected_without_crashing(tmp_path, monkeypatch
     assert worker._inbound_transfers == {}
 
 
+def test_malformed_file_offer_bad_id_or_hash_is_rejected(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path, monkeypatch)
+    # id too short (not 16 bytes)
+    worker._handle_plaintext(gui._encode_file_offer(b"short", "note.txt", 10, "00" * 32))
+    # sha256 not valid hex
+    worker._handle_plaintext(gui._encode_file_offer(b"0123456789abcdef", "note.txt", 10, "zz" * 32))
+    # sha256 wrong length
+    worker._handle_plaintext(gui._encode_file_offer(b"0123456789abcdef", "note.txt", 10, "abcd"))
+
+    events = drain(worker)
+    assert len(events) == 3
+    assert all(e == {"kind": "security_alert", "text": "Received a malformed file offer."} for e in events)
+    assert worker._inbound_transfers == {}
+
+
+def test_malformed_file_offer_non_string_or_whitespace_digest_is_rejected(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path, monkeypatch)
+    file_id = b"0123456789abcdef"
+
+    # Non-string digest (JSON number) must be rejected before normalization.
+    non_string = json.dumps(
+        {"id": file_id.hex(), "name": "note.txt", "size": 10, "sha256": 10**63}
+    ).encode("utf-8")
+    worker._handle_plaintext(bytes([gui.MSG_FILE_OFFER]) + non_string)
+
+    # 64-char digest containing spaces must be rejected (bytes.fromhex would accept it).
+    worker._handle_plaintext(
+        gui._encode_file_offer(file_id, "note.txt", 10, "00" * 31 + "  ")
+    )
+
+    events = drain(worker)
+    assert events == [
+        {"kind": "security_alert", "text": "Received a malformed file offer."},
+        {"kind": "security_alert", "text": "Received a malformed file offer."},
+    ]
+    assert worker._inbound_transfers == {}
+
+
 def test_oversized_file_offer_is_refused(tmp_path, monkeypatch):
     worker = make_worker(tmp_path, monkeypatch)
     file_id = b"0123456789abcdef"
     oversized = gui.MAX_FILE_SIZE + 1
     worker._handle_plaintext(
-        gui._encode_file_offer(file_id, "huge.bin", oversized, "deadbeef")
+        gui._encode_file_offer(file_id, "huge.bin", oversized, "00" * 32)
     )
 
     events = drain(worker)
@@ -134,7 +173,7 @@ def test_oversized_file_offer_is_refused(tmp_path, monkeypatch):
 
 def test_zero_size_file_offer_is_refused(tmp_path, monkeypatch):
     worker = make_worker(tmp_path, monkeypatch)
-    worker._handle_plaintext(gui._encode_file_offer(b"0123456789abcdef", "empty.bin", 0, "deadbeef"))
+    worker._handle_plaintext(gui._encode_file_offer(b"0123456789abcdef", "empty.bin", 0, "00" * 32))
 
     events = drain(worker)
     assert events == [{"kind": "security_alert", "text": "Peer offered a file with an invalid size."}]
@@ -145,12 +184,12 @@ def test_too_many_concurrent_inbound_transfers_is_refused(tmp_path, monkeypatch)
     worker = make_worker(tmp_path, monkeypatch)
     for i in range(gui.MAX_CONCURRENT_INBOUND_TRANSFERS):
         file_id = bytes([i]) * 16
-        worker._handle_plaintext(gui._encode_file_offer(file_id, f"f{i}.bin", 1000, "deadbeef"))
+        worker._handle_plaintext(gui._encode_file_offer(file_id, f"f{i}.bin", 1000, "00" * 32))
     assert len(worker._inbound_transfers) == gui.MAX_CONCURRENT_INBOUND_TRANSFERS
     drain(worker)
 
     one_too_many = bytes([99]) * 16
-    worker._handle_plaintext(gui._encode_file_offer(one_too_many, "overflow.bin", 1000, "deadbeef"))
+    worker._handle_plaintext(gui._encode_file_offer(one_too_many, "overflow.bin", 1000, "00" * 32))
 
     events = drain(worker)
     assert events == [{"kind": "security_alert", "text": "Too many simultaneous incoming file transfers; refusing."}]
@@ -209,7 +248,7 @@ def test_abort_inbound_transfers_deletes_partial_file(tmp_path, monkeypatch):
     worker = make_worker(tmp_path, monkeypatch)
     file_id = b"0123456789abcdef"
     worker._handle_plaintext(
-        gui._encode_file_offer(file_id, "partial.bin", 1_000_000, "deadbeef")
+        gui._encode_file_offer(file_id, "partial.bin", 1_000_000, "00" * 32)
     )
     worker._handle_plaintext(gui._encode_file_chunk(file_id, b"only some bytes"))
     assert (tmp_path / "partial.bin").exists()
@@ -325,7 +364,7 @@ def test_send_file_aborts_if_channel_is_replaced_mid_transfer(tmp_path, monkeypa
 def test_chunk_write_failure_cleans_up_and_reports_error(tmp_path, monkeypatch):
     worker = make_worker(tmp_path, monkeypatch)
     file_id = b"0123456789abcdef"
-    worker._handle_plaintext(gui._encode_file_offer(file_id, "note.txt", 1000, "deadbeef"))
+    worker._handle_plaintext(gui._encode_file_offer(file_id, "note.txt", 1000, "00" * 32))
     drain(worker)
 
     def broken_write(data):
