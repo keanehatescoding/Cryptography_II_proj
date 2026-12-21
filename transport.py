@@ -162,4 +162,4 @@ def recv_json(sock, timeout: float | None = None) -> dict:
             detail=str(e),
             frame_length=len(raw),
         )
-        raise FrameError(f"Received malformed (non-JSON) frame: {e}")
+        raise FrameError(f"Received malformed (non-JSON) frame: {e}") from e

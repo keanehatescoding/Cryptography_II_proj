@@ -1,0 +1,19 @@
+[tool.ruff]
+target-version = "py311"
+line-length = 88
+
+[tool.ruff.lint]
+# Pinned explicitly so a ruff upgrade can't silently change what CI enforces.
+select = [
+    "E4", "E7", "E9", "F",  # ruff's defaults: pyflakes + the safe pycodestyle subset
+    "I",                    # import sorting
+    "B",                    # flake8-bugbear
+    "UP",                   # pyupgrade (to target-version)
+    "BLE",                  # blind `except Exception`
+    "S110",                 # try/except/pass
+]
+ignore = [
+    # EventCode(str, Enum) -> StrEnum would change str(member) from
+    # "EventCode.X" to its value, and so change audit-log output.
+    "UP042",
+]

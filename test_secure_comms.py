@@ -14,21 +14,33 @@ Run with:  python3 -m pytest test_secure_comms.py -v
 """
 
 import json
+import shutil
+import tempfile
 import threading
 
 import pytest
 
-from identity import Identity, TrustStore, IdentityMismatchError
+import crypto_utils as cu
+import history
+import padding
 from handshake import (
-    initiator_start,
-    initiator_finish,
-    responder_respond,
-    responder_finish,
     HandshakeError,
     HandshakeMessage2,
+    initiator_finish,
+    initiator_start,
+    responder_finish,
+    responder_respond,
 )
+from identity import Identity, IdentityMismatchError, TrustStore
+from ratchet import (
+    ChainDesync,
+    ReceivingChain,
+    SendingChain,
+    dh_ratchet_step,
+    kdf_chain_step,
+)
+from rate_limiter import RateLimiter, SQLiteRateLimiter
 from secure_channel import ReplayError, SecureChannel, TamperError
-import history
 
 
 def do_handshake(
@@ -204,20 +216,6 @@ def test_forward_secrecy_ephemeral_keys_are_fresh_each_time():
     assert channel_b1._sending_chain._chain_key != channel_b2._sending_chain._chain_key
 
 
-import tempfile
-import shutil
-
-from rate_limiter import RateLimiter, SQLiteRateLimiter
-import crypto_utils as cu
-import padding
-from ratchet import (
-    ChainDesync,
-    ReceivingChain,
-    SendingChain,
-    dh_ratchet_step,
-    kdf_chain_step,
-)
-
 
 # ---------------------------------------------------------------------------
 # Symmetric ratchet (per-message key derivation)
@@ -298,7 +296,7 @@ def test_secure_channel_uses_ratchet_end_to_end():
 
     msgs = [b"one", b"two", b"three"]
     cts = [alice_channel.encrypt(m) for m in msgs]
-    for ct, expected in zip(cts, msgs):
+    for ct, expected in zip(cts, msgs, strict=True):
         assert bob_channel.decrypt(ct) == expected
 
     # The receiving chain must have advanced through all 3 counters in

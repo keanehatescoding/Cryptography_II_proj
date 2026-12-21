@@ -14,15 +14,15 @@ import sys
 from pathlib import Path
 
 import transport
-from identity import Identity, TrustStore
-from handshake import (
-    HandshakeMessage2,
-    initiator_start,
-    initiator_finish,
-    HandshakeError,
-)
-from secure_channel import ReplayError, TamperError
 from audit_log import configure_logging
+from handshake import (
+    HandshakeError,
+    HandshakeMessage2,
+    initiator_finish,
+    initiator_start,
+)
+from identity import Identity, TrustStore
+from secure_channel import ReplayError, TamperError
 
 HOST, PORT = "127.0.0.1", 8000
 KEY_DIR = "./demo_keys"

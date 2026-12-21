@@ -264,7 +264,7 @@ def test_abort_inbound_transfers_deletes_partial_file(tmp_path, monkeypatch):
 
 def test_text_message_still_dispatches_as_before(tmp_path, monkeypatch):
     worker = make_worker(tmp_path, monkeypatch)
-    worker._handle_plaintext(bytes([gui.MSG_TEXT]) + "hi there".encode("utf-8"))
+    worker._handle_plaintext(bytes([gui.MSG_TEXT]) + b"hi there")
 
     events = drain(worker)
     assert events == [{"kind": "message", "sender": "bob", "text": "hi there"}]
@@ -279,7 +279,7 @@ def test_every_emitted_event_carries_the_workers_session_id(tmp_path, monkeypatc
     from - and workers given no explicit session_id must still each get
     their own distinct one, not share a default."""
     worker = make_worker(tmp_path, monkeypatch)
-    worker._handle_plaintext(bytes([gui.MSG_TEXT]) + "hi".encode("utf-8"))
+    worker._handle_plaintext(bytes([gui.MSG_TEXT]) + b"hi")
     [ev] = list(_drain_raw(worker))
     assert ev["session_id"] == worker.session_id
 

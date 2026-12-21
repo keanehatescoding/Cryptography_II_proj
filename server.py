@@ -19,17 +19,17 @@ import threading
 from pathlib import Path
 
 import transport
-from identity import Identity, TrustStore
+from audit_log import configure_logging
 from handshake import (
+    HandshakeError,
     HandshakeMessage1,
     HandshakeMessage3,
-    responder_respond,
     responder_finish,
-    HandshakeError,
+    responder_respond,
 )
-from secure_channel import ReplayError, TamperError
+from identity import Identity, TrustStore
 from rate_limiter import SQLiteRateLimiter
-from audit_log import configure_logging
+from secure_channel import ReplayError, TamperError
 
 HOST, PORT = "127.0.0.1", 8000
 KEY_DIR = "./demo_keys"
@@ -175,7 +175,7 @@ class ConsoleDispatcher:
                     reply = "/quit"
                 try:
                     send_fn(reply)
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001 - one bad send must not end the console loop
                     self.print(f"[bob] failed to send reply to '{peer_name}': {e}")
 
     def stop(self):
@@ -289,7 +289,7 @@ def handle_connection(
     except HandshakeError as e:
         console.print(f"[bob] HANDSHAKE FAILED: {e}")
         limiter.record_failure(ip)
-    except (ConnectionError, OSError, socket.timeout) as e:
+    except (ConnectionError, OSError) as e:
         console.print(f"[bob] connection error: {e}")
     finally:
         conn.close()

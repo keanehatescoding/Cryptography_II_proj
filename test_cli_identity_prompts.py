@@ -82,7 +82,7 @@ def test_declining_encryption_still_creates_unencrypted_key(
         getpass, "getpass", lambda prompt="": pytest.fail("must not prompt")
     )
 
-    identity = module.load_or_create_identity("alice")
+    module.load_or_create_identity("alice")
 
     assert Identity.is_encrypted("alice", str(tmp_path)) is False
 

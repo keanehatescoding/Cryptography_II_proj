@@ -33,6 +33,7 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 import history
 import transport
+from audit_log import EventCode, configure_logging, security_logger
 from handshake import (
     HandshakeError,
     HandshakeMessage1,
@@ -46,7 +47,6 @@ from handshake import (
 from identity import Identity, TrustStore, fingerprint_for_bytes
 from rate_limiter import SQLiteRateLimiter
 from secure_channel import ReplayError, TamperError
-from audit_log import configure_logging, EventCode, security_logger
 
 KEY_DIR = "./gui_keys"
 FILE_RECV_DIR = Path("./received_files")
@@ -184,7 +184,7 @@ def _notify_desktop(title: str, message: str, on_click=None) -> None:
             # audible bell + title badge still cover it.
         elif system == "Windows":
             _notify_windows(title, message, on_click=on_click)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - a failed notification must never crash the app
         security_logger.security(
             EventCode.NOTIFY_FAILED,
             "desktop notification failed",
@@ -289,7 +289,7 @@ def _notify_windows(title: str, message: str, on_click=None) -> None:
                 None,
             )
             win32gui.UpdateWindow(hwnd)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - a failed notification must never crash the app
             security_logger.security(
                 EventCode.NOTIFY_FAILED,
                 "desktop notification failed",
@@ -337,7 +337,7 @@ def _notify_windows(title: str, message: str, on_click=None) -> None:
                 time.sleep(0.05)
             if state["clicked"] and on_click is not None:
                 on_click()
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - a failed notification must never crash the app
             security_logger.security(
                 EventCode.NOTIFY_FAILED,
                 "desktop notification failed",
@@ -348,7 +348,7 @@ def _notify_windows(title: str, message: str, on_click=None) -> None:
                 _win_notify_state.pop(hwnd, None)
             try:
                 win32gui.Shell_NotifyIcon(win32gui.NIM_DELETE, (hwnd, 0))
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - a failed notification must never crash the app
                 security_logger.security(
                     EventCode.NOTIFY_FAILED,
                     "desktop notification failed",
@@ -356,7 +356,7 @@ def _notify_windows(title: str, message: str, on_click=None) -> None:
                 )
             try:
                 win32gui.DestroyWindow(hwnd)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - a failed notification must never crash the app
                 security_logger.security(
                     EventCode.NOTIFY_FAILED,
                     "desktop notification failed",
@@ -663,7 +663,7 @@ class PeerWorker(threading.Thread):
         while not self._stop_event.is_set():
             try:
                 conn, addr = self._srv.accept()
-            except socket.timeout:
+            except TimeoutError:
                 continue
             ip = addr[0]
             if self._limiter.is_blocked(ip):
