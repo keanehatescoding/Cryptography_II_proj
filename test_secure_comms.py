@@ -216,7 +216,6 @@ def test_forward_secrecy_ephemeral_keys_are_fresh_each_time():
     assert channel_b1._sending_chain._chain_key != channel_b2._sending_chain._chain_key
 
 
-
 # ---------------------------------------------------------------------------
 # Symmetric ratchet (per-message key derivation)
 # ---------------------------------------------------------------------------
@@ -588,7 +587,12 @@ def test_rate_limiter_tracks_addresses_independently():
 
 
 def test_sqlite_rate_limiter_blocks_after_max_attempts(tmp_path):
-    rl = SQLiteRateLimiter(str(tmp_path / "rl.db"), max_attempts=3, window_seconds=60.0, cooldown_seconds=30.0)
+    rl = SQLiteRateLimiter(
+        str(tmp_path / "rl.db"),
+        max_attempts=3,
+        window_seconds=60.0,
+        cooldown_seconds=30.0,
+    )
     t = 1000.0
     assert not rl.is_blocked("1.2.3.4", now=t)
     rl.record_failure("1.2.3.4", now=t)
@@ -599,7 +603,12 @@ def test_sqlite_rate_limiter_blocks_after_max_attempts(tmp_path):
 
 
 def test_sqlite_rate_limiter_unblocks_after_cooldown(tmp_path):
-    rl = SQLiteRateLimiter(str(tmp_path / "rl.db"), max_attempts=2, window_seconds=60.0, cooldown_seconds=10.0)
+    rl = SQLiteRateLimiter(
+        str(tmp_path / "rl.db"),
+        max_attempts=2,
+        window_seconds=60.0,
+        cooldown_seconds=10.0,
+    )
     t = 1000.0
     rl.record_failure("1.2.3.4", now=t)
     rl.record_failure("1.2.3.4", now=t)
@@ -608,7 +617,12 @@ def test_sqlite_rate_limiter_unblocks_after_cooldown(tmp_path):
 
 
 def test_sqlite_rate_limiter_old_failures_age_out_of_window(tmp_path):
-    rl = SQLiteRateLimiter(str(tmp_path / "rl.db"), max_attempts=3, window_seconds=10.0, cooldown_seconds=30.0)
+    rl = SQLiteRateLimiter(
+        str(tmp_path / "rl.db"),
+        max_attempts=3,
+        window_seconds=10.0,
+        cooldown_seconds=30.0,
+    )
     t = 1000.0
     rl.record_failure("1.2.3.4", now=t)
     rl.record_failure("1.2.3.4", now=t + 1)
@@ -617,7 +631,12 @@ def test_sqlite_rate_limiter_old_failures_age_out_of_window(tmp_path):
 
 
 def test_sqlite_rate_limiter_success_clears_history(tmp_path):
-    rl = SQLiteRateLimiter(str(tmp_path / "rl.db"), max_attempts=2, window_seconds=60.0, cooldown_seconds=30.0)
+    rl = SQLiteRateLimiter(
+        str(tmp_path / "rl.db"),
+        max_attempts=2,
+        window_seconds=60.0,
+        cooldown_seconds=30.0,
+    )
     t = 1000.0
     rl.record_failure("1.2.3.4", now=t)
     rl.record_success("1.2.3.4")
@@ -626,7 +645,12 @@ def test_sqlite_rate_limiter_success_clears_history(tmp_path):
 
 
 def test_sqlite_rate_limiter_tracks_addresses_independently(tmp_path):
-    rl = SQLiteRateLimiter(str(tmp_path / "rl.db"), max_attempts=2, window_seconds=60.0, cooldown_seconds=30.0)
+    rl = SQLiteRateLimiter(
+        str(tmp_path / "rl.db"),
+        max_attempts=2,
+        window_seconds=60.0,
+        cooldown_seconds=30.0,
+    )
     t = 1000.0
     rl.record_failure("1.2.3.4", now=t)
     rl.record_failure("1.2.3.4", now=t)
@@ -644,36 +668,50 @@ def test_sqlite_rate_limiter_block_survives_a_simulated_restart(tmp_path):
     db_path = str(tmp_path / "rl.db")
     t = 1000.0
 
-    rl = SQLiteRateLimiter(db_path, max_attempts=2, window_seconds=60.0, cooldown_seconds=10.0)
+    rl = SQLiteRateLimiter(
+        db_path, max_attempts=2, window_seconds=60.0, cooldown_seconds=10.0
+    )
     rl.record_failure("1.2.3.4", now=t)
     rl.record_failure("1.2.3.4", now=t)
     rl.record_failure("5.6.7.8", now=t)  # only one failure, should stay unblocked
     assert rl.is_blocked("1.2.3.4", now=t)
     rl.close()
 
-    restarted = SQLiteRateLimiter(db_path, max_attempts=2, window_seconds=60.0, cooldown_seconds=10.0)
-    assert restarted.is_blocked("1.2.3.4", now=t + 1), "block did not survive the restart"
+    restarted = SQLiteRateLimiter(
+        db_path, max_attempts=2, window_seconds=60.0, cooldown_seconds=10.0
+    )
+    assert restarted.is_blocked("1.2.3.4", now=t + 1), (
+        "block did not survive the restart"
+    )
     assert not restarted.is_blocked("5.6.7.8", now=t + 1)
-    assert not restarted.is_blocked("1.2.3.4", now=t + 11), "cooldown expiry must still work post-restart"
+    assert not restarted.is_blocked("1.2.3.4", now=t + 11), (
+        "cooldown expiry must still work post-restart"
+    )
 
 
 def test_sqlite_rate_limiter_window_aging_survives_a_simulated_restart(tmp_path):
     db_path = str(tmp_path / "rl.db")
     t = 1000.0
 
-    rl = SQLiteRateLimiter(db_path, max_attempts=3, window_seconds=10.0, cooldown_seconds=30.0)
+    rl = SQLiteRateLimiter(
+        db_path, max_attempts=3, window_seconds=10.0, cooldown_seconds=30.0
+    )
     rl.record_failure("1.2.3.4", now=t)
     rl.record_failure("1.2.3.4", now=t + 1)
     rl.close()
 
     # "restart" well after those two failures' window has expired, then
     # a single new failure must NOT immediately trip the 3-attempt limit
-    restarted = SQLiteRateLimiter(db_path, max_attempts=3, window_seconds=10.0, cooldown_seconds=30.0)
+    restarted = SQLiteRateLimiter(
+        db_path, max_attempts=3, window_seconds=10.0, cooldown_seconds=30.0
+    )
     restarted.record_failure("1.2.3.4", now=t + 20)
     assert not restarted.is_blocked("1.2.3.4", now=t + 20)
 
 
-def test_sqlite_rate_limiter_sweeps_expired_rows_for_every_key_not_just_the_current_one(tmp_path):
+def test_sqlite_rate_limiter_sweeps_expired_rows_for_every_key_not_just_the_current_one(
+    tmp_path,
+):
     """Regression test: an attacker who rotates through many source
     addresses, each failing a few times (never enough to trip a block)
     and never reconnecting, must not leave permanent garbage behind in
@@ -682,11 +720,18 @@ def test_sqlite_rate_limiter_sweeps_expired_rows_for_every_key_not_just_the_curr
     restart, so unbounded per-key-only cleanup would let disk usage
     grow forever. A single write for any one key must sweep expired
     rows for every key, and expired blocks too."""
-    rl = SQLiteRateLimiter(str(tmp_path / "rl.db"), max_attempts=100, window_seconds=10.0, cooldown_seconds=5.0)
+    rl = SQLiteRateLimiter(
+        str(tmp_path / "rl.db"),
+        max_attempts=100,
+        window_seconds=10.0,
+        cooldown_seconds=5.0,
+    )
     t = 1000.0
 
     for i in range(50):
-        rl.record_failure(f"10.0.0.{i}", now=t)  # well under max_attempts=100, never blocks
+        rl.record_failure(
+            f"10.0.0.{i}", now=t
+        )  # well under max_attempts=100, never blocks
 
     count = rl._conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0]
     assert count == 50
@@ -702,8 +747,15 @@ def test_sqlite_rate_limiter_sweeps_expired_rows_for_every_key_not_just_the_curr
     # max_attempts=2 here so "5.6.7.8"'s own single failure below doesn't
     # ALSO immediately trip its own new block, which would keep the
     # count at 1 for the wrong reason and mask whether the sweep worked.
-    limiter2 = SQLiteRateLimiter(str(tmp_path / "rl2.db"), max_attempts=1, window_seconds=60.0, cooldown_seconds=5.0)
-    limiter2.record_failure("1.2.3.4", now=t)  # 1 attempt trips it immediately (max_attempts=1)
+    limiter2 = SQLiteRateLimiter(
+        str(tmp_path / "rl2.db"),
+        max_attempts=1,
+        window_seconds=60.0,
+        cooldown_seconds=5.0,
+    )
+    limiter2.record_failure(
+        "1.2.3.4", now=t
+    )  # 1 attempt trips it immediately (max_attempts=1)
     blocks_count = limiter2._conn.execute("SELECT COUNT(*) FROM blocks").fetchone()[0]
     assert blocks_count == 1
 
@@ -761,11 +813,15 @@ def test_reactive_rekey_fires_on_reply_before_the_fallback_schedule_would_have()
 
     initial_bob_pub = bob_channel._my_ratchet_pub_bytes
 
-    ct1 = alice_channel.encrypt(b"first")  # messages_since_rekey 0->1, not due yet (0 >= 1 is False)
+    ct1 = alice_channel.encrypt(
+        b"first"
+    )  # messages_since_rekey 0->1, not due yet (0 >= 1 is False)
     bob_channel.decrypt(ct1)
     assert bob_channel._send_ratchet_owed is False
 
-    ct2 = alice_channel.encrypt(b"second")  # now due (1 >= 1); alice rekeys and announces it
+    ct2 = alice_channel.encrypt(
+        b"second"
+    )  # now due (1 >= 1); alice rekeys and announces it
     bob_channel.decrypt(ct2)
     assert bob_channel._send_ratchet_owed is True, (
         "bob must owe a reactive step after accepting alice's new ratchet pubkey"
@@ -1066,7 +1122,9 @@ def test_history_append_and_reload_roundtrips(tmp_path):
     h.append("bob", "sent", "hey bob")
     h.append("bob", "received", "hey alice")
 
-    reloaded = history.EncryptedHistory.load("alice", str(tmp_path), passphrase="hunter2")
+    reloaded = history.EncryptedHistory.load(
+        "alice", str(tmp_path), passphrase="hunter2"
+    )
     entries = reloaded.for_peer("bob")
     assert [e["direction"] for e in entries] == ["sent", "received"]
     assert [e["text"] for e in entries] == ["hey bob", "hey alice"]
@@ -1074,7 +1132,9 @@ def test_history_append_and_reload_roundtrips(tmp_path):
 
 
 def test_history_wrong_passphrase_is_rejected(tmp_path):
-    h = history.EncryptedHistory.load("alice", str(tmp_path), passphrase="correct-horse")
+    h = history.EncryptedHistory.load(
+        "alice", str(tmp_path), passphrase="correct-horse"
+    )
     h.append("bob", "sent", "secret plans")
 
     with pytest.raises(ValueError):

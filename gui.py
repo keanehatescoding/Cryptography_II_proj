@@ -100,12 +100,40 @@ def _encode_file_chunk(file_id: bytes, chunk: bytes) -> bytes:
 # real form everywhere else (TrustStore, CLI, audit log); this is purely
 # an alternate rendering of it for the GUI.
 _FINGERPRINT_ADJECTIVES = [
-    "amber", "brave", "calm", "dusty", "eager", "fuzzy", "giant", "hollow",
-    "icy", "jolly", "keen", "lucky", "misty", "noble", "olive", "proud",
+    "amber",
+    "brave",
+    "calm",
+    "dusty",
+    "eager",
+    "fuzzy",
+    "giant",
+    "hollow",
+    "icy",
+    "jolly",
+    "keen",
+    "lucky",
+    "misty",
+    "noble",
+    "olive",
+    "proud",
 ]
 _FINGERPRINT_NOUNS = [
-    "anchor", "badger", "cactus", "delta", "ember", "falcon", "granite", "harbor",
-    "ivory", "jasper", "kestrel", "lagoon", "meadow", "nectar", "opal", "pepper",
+    "anchor",
+    "badger",
+    "cactus",
+    "delta",
+    "ember",
+    "falcon",
+    "granite",
+    "harbor",
+    "ivory",
+    "jasper",
+    "kestrel",
+    "lagoon",
+    "meadow",
+    "nectar",
+    "opal",
+    "pepper",
 ]
 
 
@@ -224,7 +252,10 @@ def _win_notify_wndproc(hwnd, msg, wparam, lparam):
         state = _win_notify_state.get(hwnd)
     if state is None:
         return 0
-    if lparam in (win32con.WM_LBUTTONUP, win32con.WM_USER + _NIN_BALLOONUSERCLICK_OFFSET):
+    if lparam in (
+        win32con.WM_LBUTTONUP,
+        win32con.WM_USER + _NIN_BALLOONUSERCLICK_OFFSET,
+    ):
         state["clicked"] = True
         state["done"] = True
     elif lparam == win32con.WM_USER + _NIN_BALLOONTIMEOUT_OFFSET:
@@ -590,9 +621,14 @@ class PeerWorker(threading.Thread):
             # host side, a single worker can serve a different peer on
             # each reconnect (whoever dials in next), and that peer's own
             # history must still get replayed the first time.
-            if self.history is not None and self.peer_name not in self._history_shown_for:
+            if (
+                self.history is not None
+                and self.peer_name not in self._history_shown_for
+            ):
                 self._history_shown_for.add(self.peer_name)
-                self.emit("history_loaded", entries=self.history.for_peer(self.peer_name))
+                self.emit(
+                    "history_loaded", entries=self.history.for_peer(self.peer_name)
+                )
             self.emit("handshake_done")
             self._recv_loop()
             self._abort_inbound_transfers()
@@ -631,7 +667,9 @@ class PeerWorker(threading.Thread):
 
     @classmethod
     def _compute_backoff_delay(cls, attempt: int) -> float:
-        return min(cls.RECONNECT_BASE_DELAY * (2 ** (attempt - 1)), cls.RECONNECT_MAX_DELAY)
+        return min(
+            cls.RECONNECT_BASE_DELAY * (2 ** (attempt - 1)), cls.RECONNECT_MAX_DELAY
+        )
 
     def _run_host(self) -> bool:
         if self._srv is None:
@@ -658,7 +696,9 @@ class PeerWorker(threading.Thread):
                 cooldown_seconds=30.0,
             )
         else:
-            self.emit("status", text=f"Waiting for a peer on {self.host}:{self.port}...")
+            self.emit(
+                "status", text=f"Waiting for a peer on {self.host}:{self.port}..."
+            )
 
         while not self._stop_event.is_set():
             try:
@@ -834,7 +874,13 @@ class PeerWorker(threading.Thread):
             if not isinstance(raw_sha256, str):
                 raise TypeError("sha256 must be a string")
             sha256_hex = raw_sha256.lower()
-        except (json.JSONDecodeError, KeyError, TypeError, ValueError, UnicodeDecodeError):
+        except (
+            json.JSONDecodeError,
+            KeyError,
+            TypeError,
+            ValueError,
+            UnicodeDecodeError,
+        ):
             self.emit("security_alert", text="Received a malformed file offer.")
             return
         if (
@@ -851,7 +897,9 @@ class PeerWorker(threading.Thread):
             )
             return
         if size <= 0:
-            self.emit("security_alert", text="Peer offered a file with an invalid size.")
+            self.emit(
+                "security_alert", text="Peer offered a file with an invalid size."
+            )
             return
         if len(self._inbound_transfers) >= MAX_CONCURRENT_INBOUND_TRANSFERS:
             self.emit(
@@ -998,9 +1046,10 @@ class PeerWorker(threading.Thread):
             hasher = hashlib.sha256()
             size = 0
             try:
-                with open(path, "rb") as src, tempfile.NamedTemporaryFile(
-                    delete=False
-                ) as spool:
+                with (
+                    open(path, "rb") as src,
+                    tempfile.NamedTemporaryFile(delete=False) as spool,
+                ):
                     spool_path = Path(spool.name)
                     while True:
                         chunk = src.read(FILE_CHUNK_SIZE)
@@ -1044,9 +1093,7 @@ class PeerWorker(threading.Thread):
                     raise ConnectionError(
                         "connection was lost before the transfer started"
                     )
-                self._send_raw(
-                    _encode_file_offer(file_id, path.name, size, digest)
-                )
+                self._send_raw(_encode_file_offer(file_id, path.name, size, digest))
                 sent = 0
                 with open(spool_path, "rb") as spool:
                     while True:
@@ -1054,9 +1101,7 @@ class PeerWorker(threading.Thread):
                         if not chunk:
                             break
                         if self.channel is not session:
-                            raise ConnectionError(
-                                "connection was lost mid-transfer"
-                            )
+                            raise ConnectionError("connection was lost mid-transfer")
                         self._send_raw(_encode_file_chunk(file_id, chunk))
                         sent += len(chunk)
                         self.emit(
@@ -1278,10 +1323,15 @@ class SecureCommsApp(tk.Tk):
         header_row.pack(fill="x")
         frame.header_var = tk.StringVar(value="")
         ttk.Label(
-            header_row, textvariable=frame.header_var, font=("", 11, "bold"), wraplength=440
+            header_row,
+            textvariable=frame.header_var,
+            font=("", 11, "bold"),
+            wraplength=440,
         ).pack(side="left", anchor="w")
         ttk.Button(
-            header_row, text="Disconnect", command=lambda: self._disconnect_session(session_id)
+            header_row,
+            text="Disconnect",
+            command=lambda: self._disconnect_session(session_id),
         ).pack(side="right")
 
         frame.log = scrolledtext.ScrolledText(frame, state="disabled", wrap="word")
@@ -1339,7 +1389,10 @@ class SecureCommsApp(tk.Tk):
         # passphrase to derive a history-encryption key from: clear and
         # disable the history option. Otherwise availability follows the
         # passphrase entry.
-        if getattr(self, "plaintext_var", None) is not None and self.plaintext_var.get():
+        if (
+            getattr(self, "plaintext_var", None) is not None
+            and self.plaintext_var.get()
+        ):
             self.save_history_var.set(False)
             self.history_check.state(["disabled"])
             return
@@ -1437,7 +1490,10 @@ class SecureCommsApp(tk.Tk):
         tab = self.sessions.get(session_id)
         if tab is not None:
             return tab.worker
-        if self.pending_worker is not None and self.pending_worker.session_id == session_id:
+        if (
+            self.pending_worker is not None
+            and self.pending_worker.session_id == session_id
+        ):
             return self.pending_worker
         return None
 
@@ -1493,7 +1549,14 @@ class SecureCommsApp(tk.Tk):
     def _hide_transfer_bar(self, tab):
         tab.transfer_frame.pack_forget()
 
-    def _log(self, tab, text: str, tag: str, label: str | None = None, when: float | None = None):
+    def _log(
+        self,
+        tab,
+        text: str,
+        tag: str,
+        label: str | None = None,
+        when: float | None = None,
+    ):
         tab.log.configure(state="normal")
         # History replay passes the entry's original timestamp (a past
         # date, possibly not today) instead of "now"; live messages don't.
@@ -1592,7 +1655,10 @@ class SecureCommsApp(tk.Tk):
             tab = self.sessions.get(session_id)
             if tab is not None:
                 self._log(tab, ev["text"], "system")
-            elif self.pending_worker is not None and self.pending_worker.session_id == session_id:
+            elif (
+                self.pending_worker is not None
+                and self.pending_worker.session_id == session_id
+            ):
                 self.status_var.set(ev["text"])
         elif kind == "connection_lost":
             tab = self.sessions.get(session_id)
@@ -1603,7 +1669,10 @@ class SecureCommsApp(tk.Tk):
             tab = self.sessions.get(session_id)
             if tab is not None:
                 self._log(tab, f"Error: {ev['text']}", "alert")
-            elif self.pending_worker is not None and self.pending_worker.session_id == session_id:
+            elif (
+                self.pending_worker is not None
+                and self.pending_worker.session_id == session_id
+            ):
                 # run() has already returned for this worker (every path
                 # that emits "error" is a fatal one it returns after) -
                 # release the slot, or Host/Connect would look re-enabled
@@ -1685,7 +1754,10 @@ class SecureCommsApp(tk.Tk):
             tab = self.sessions.get(session_id)
             if tab is not None:
                 self._log(tab, f"SECURITY ALERT: {ev['text']}", "alert")
-            elif self.pending_worker is not None and self.pending_worker.session_id == session_id:
+            elif (
+                self.pending_worker is not None
+                and self.pending_worker.session_id == session_id
+            ):
                 self.status_var.set(f"SECURITY ALERT: {ev['text']}")
         elif kind == "file_offer":
             tab = self.sessions.get(session_id)
@@ -1701,7 +1773,9 @@ class SecureCommsApp(tk.Tk):
             tab = self.sessions.get(session_id)
             if tab is None:
                 return
-            self._update_transfer_bar(tab, f"Receiving {ev['name']}", ev["received"], ev["total"])
+            self._update_transfer_bar(
+                tab, f"Receiving {ev['name']}", ev["received"], ev["total"]
+            )
         elif kind == "file_received":
             tab = self.sessions.get(session_id)
             if tab is None:
@@ -1717,13 +1791,17 @@ class SecureCommsApp(tk.Tk):
             tab = self.sessions.get(session_id)
             if tab is None:
                 return
-            self._update_transfer_bar(tab, f"Sending {ev['name']}", ev["sent"], ev["total"])
+            self._update_transfer_bar(
+                tab, f"Sending {ev['name']}", ev["sent"], ev["total"]
+            )
         elif kind == "file_sent":
             tab = self.sessions.get(session_id)
             if tab is None:
                 return
             self._hide_transfer_bar(tab)
-            self._log(tab, f"Sent file '{ev['name']}' ({_human_size(ev['size'])})", "system")
+            self._log(
+                tab, f"Sent file '{ev['name']}' ({_human_size(ev['size'])})", "system"
+            )
         elif kind == "file_send_failed":
             tab = self.sessions.get(session_id)
             if tab is None:

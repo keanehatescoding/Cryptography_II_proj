@@ -79,9 +79,7 @@ def _wait_readable(sock, timeout: float) -> bool:
         readable, _, _ = select.select([sock], [], [], timeout)
         return bool(readable)
     except (ValueError, OSError) as e:
-        raise ConnectionError(
-            f"Socket closed while waiting to read: {e}"
-        ) from e
+        raise ConnectionError(f"Socket closed while waiting to read: {e}") from e
 
 
 def _recv_exact(

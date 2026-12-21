@@ -166,7 +166,9 @@ class ConsoleDispatcher:
                 with self._lock:
                     entry = self._peers.get(token)
                 if entry is None:
-                    self.print(f"[bob] peer '{peer_name}' disconnected; dropping reply prompt.")
+                    self.print(
+                        f"[bob] peer '{peer_name}' disconnected; dropping reply prompt."
+                    )
                     continue
                 _, send_fn = entry
                 try:
@@ -242,9 +244,11 @@ def handle_connection(
         conn.settimeout(None)
 
         console.print("[bob] handshake complete - mutual authentication succeeded.")
-        console.print(f"[bob] session secured with {peer_name}. Type replies when prompted.\n")
+        console.print(
+            f"[bob] session secured with {peer_name}. Type replies when prompted.\n"
+        )
 
-        send_lock = threading.Lock()   # orders socket writes
+        send_lock = threading.Lock()  # orders socket writes
         channel_lock = threading.Lock()  # serializes SecureChannel state
 
         def send_reply(reply: str):

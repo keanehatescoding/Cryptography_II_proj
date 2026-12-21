@@ -36,7 +36,9 @@ def test_notify_desktop_passes_on_click_through_on_windows(monkeypatch):
     monkeypatch.setattr(gui.platform, "system", lambda: "Windows")
     calls = []
     monkeypatch.setattr(
-        gui, "_notify_windows", lambda title, message, on_click=None: calls.append(on_click)
+        gui,
+        "_notify_windows",
+        lambda title, message, on_click=None: calls.append(on_click),
     )
 
     sentinel = lambda: None  # noqa: E731
@@ -48,24 +50,22 @@ def test_notify_desktop_passes_on_click_through_on_windows(monkeypatch):
 def test_notify_desktop_ignores_on_click_on_macos(monkeypatch):
     monkeypatch.setattr(gui.platform, "system", lambda: "Darwin")
     calls = []
-    monkeypatch.setattr(
-        gui.subprocess, "run", lambda *a, **k: calls.append((a, k))
-    )
+    monkeypatch.setattr(gui.subprocess, "run", lambda *a, **k: calls.append((a, k)))
 
     clicked = []
     gui._notify_desktop("title", "message", on_click=lambda: clicked.append(True))
 
     assert len(calls) == 1  # osascript was still invoked normally
-    assert clicked == [], "macOS has no click-callback mechanism - on_click must never fire"
+    assert clicked == [], (
+        "macOS has no click-callback mechanism - on_click must never fire"
+    )
 
 
 def test_notify_desktop_ignores_on_click_on_linux(monkeypatch):
     monkeypatch.setattr(gui.platform, "system", lambda: "Linux")
     monkeypatch.setattr(gui.shutil, "which", lambda name: "/usr/bin/notify-send")
     calls = []
-    monkeypatch.setattr(
-        gui.subprocess, "run", lambda *a, **k: calls.append((a, k))
-    )
+    monkeypatch.setattr(gui.subprocess, "run", lambda *a, **k: calls.append((a, k)))
 
     clicked = []
     gui._notify_desktop("title", "message", on_click=lambda: clicked.append(True))
@@ -160,6 +160,8 @@ def test_win_notify_wndproc_tray_icon_click_also_counts(monkeypatch):
     state = {"clicked": False, "done": False}
     gui._win_notify_state[444] = state
 
-    gui._win_notify_wndproc(hwnd=444, msg=0, wparam=0, lparam=_FakeWin32Con.WM_LBUTTONUP)
+    gui._win_notify_wndproc(
+        hwnd=444, msg=0, wparam=0, lparam=_FakeWin32Con.WM_LBUTTONUP
+    )
 
     assert state == {"clicked": True, "done": True}

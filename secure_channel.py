@@ -175,7 +175,11 @@ class SecureChannel:
         # otherwise never heal - the same gap the time trigger already
         # covers for a low-traffic session).
         if self._send_ratchet_owed or count_due or time_due:
-            reason = "reactive" if self._send_ratchet_owed else ("count" if count_due else "time")
+            reason = (
+                "reactive"
+                if self._send_ratchet_owed
+                else ("count" if count_due else "time")
+            )
             self._perform_send_ratchet_step(reason=reason, elapsed=elapsed)
             header = bytes([self.FLAG_REKEY]) + self._my_ratchet_pub_bytes
         else:

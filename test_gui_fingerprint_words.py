@@ -21,27 +21,38 @@ def test_adjective_and_noun_lists_have_no_duplicates():
 
 
 def test_every_byte_value_maps_to_a_distinct_word_pair():
-    pairs = {bytes([b]).hex(): gui._fingerprint_to_words(bytes([b]).hex()) for b in range(256)}
-    assert len(set(pairs.values())) == 256, "every byte 0-255 must produce a unique word pair"
+    pairs = {
+        bytes([b]).hex(): gui._fingerprint_to_words(bytes([b]).hex())
+        for b in range(256)
+    }
+    assert len(set(pairs.values())) == 256, (
+        "every byte 0-255 must produce a unique word pair"
+    )
 
 
 def test_word_pair_matches_adjective_high_nibble_noun_low_nibble():
     for b in range(256):
-        expected = f"{gui._FINGERPRINT_ADJECTIVES[b >> 4]}-{gui._FINGERPRINT_NOUNS[b & 0x0F]}"
+        expected = (
+            f"{gui._FINGERPRINT_ADJECTIVES[b >> 4]}-{gui._FINGERPRINT_NOUNS[b & 0x0F]}"
+        )
         assert gui._fingerprint_to_words(bytes([b]).hex()) == expected
 
 
 def test_accepts_the_colon_grouped_fingerprint_format():
     raw = bytes(range(16))
     plain = gui._fingerprint_to_words(raw.hex())
-    grouped = gui._fingerprint_to_words(":".join(raw.hex()[i : i + 4] for i in range(0, 32, 4)))
+    grouped = gui._fingerprint_to_words(
+        ":".join(raw.hex()[i : i + 4] for i in range(0, 32, 4))
+    )
     assert plain == grouped
 
 
 def test_matches_the_real_identity_fingerprint_format(monkeypatch):
     fp = fingerprint_for_bytes(b"some fake public key bytes for this test")
     words = gui._fingerprint_to_words(fp)
-    assert len(words.split(" ")) == 16, "the 32-hex-char fingerprint is 16 bytes -> 16 word pairs"
+    assert len(words.split(" ")) == 16, (
+        "the 32-hex-char fingerprint is 16 bytes -> 16 word pairs"
+    )
     for pair in words.split(" "):
         adjective, noun = pair.split("-")
         assert adjective in gui._FINGERPRINT_ADJECTIVES
