@@ -964,6 +964,7 @@ class PeerWorker(threading.Thread):
                 text=f"Received more data than promised for "
                 f"'{transfer['name']}' - discarding.",
             )
+            self.emit("file_recv_failed", name=transfer["name"])
             return
 
         try:
@@ -1804,6 +1805,11 @@ class SecureCommsApp(tk.Tk):
                 f"- saved to {ev['path']}",
                 "system",
             )
+        elif kind == "file_recv_failed":
+            tab = self.sessions.get(session_id)
+            if tab is None:
+                return
+            self._hide_transfer_bar(tab)
         elif kind == "file_send_progress":
             tab = self.sessions.get(session_id)
             if tab is None:
