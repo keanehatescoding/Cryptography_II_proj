@@ -20,9 +20,9 @@ from cryptography.hazmat.primitives import serialization
 
 from audit_log import EventCode, security_logger
 from crypto_utils import (
-    generate_ed25519_keypair,
     ed25519_public_bytes,
     ed25519_public_from_bytes,
+    generate_ed25519_keypair,
 )
 
 

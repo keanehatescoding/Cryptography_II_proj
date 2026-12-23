@@ -47,7 +47,7 @@ def test_human_size_formats_each_unit():
     assert gui._human_size(999) == "999 B"
     assert gui._human_size(2048) == "2.0 KB"
     assert gui._human_size(5 * 1024 * 1024) == "5.0 MB"
-    assert gui._human_size(3 * 1024 ** 3) == "3.0 GB"
+    assert gui._human_size(3 * 1024**3) == "3.0 GB"
 
 
 # -- _unique_dest_path ---------------------------------------------------
@@ -88,7 +88,12 @@ def test_full_file_transfer_roundtrip(tmp_path, monkeypatch):
 
     events = drain(worker)
     kinds = [e["kind"] for e in events]
-    assert kinds == ["file_offer", "file_recv_progress", "file_recv_progress", "file_received"]
+    assert kinds == [
+        "file_offer",
+        "file_recv_progress",
+        "file_recv_progress",
+        "file_received",
+    ]
 
     received_path = tmp_path / "note.txt"
     assert received_path.read_bytes() == content
@@ -101,7 +106,9 @@ def test_corrupted_file_is_discarded_on_hash_mismatch(tmp_path, monkeypatch):
     wrong_sha256 = hashlib.sha256(b"not the same content").hexdigest()
     file_id = b"0123456789abcdef"
 
-    worker._handle_plaintext(gui._encode_file_offer(file_id, "msg.txt", len(content), wrong_sha256))
+    worker._handle_plaintext(
+        gui._encode_file_offer(file_id, "msg.txt", len(content), wrong_sha256)
+    )
     worker._handle_plaintext(gui._encode_file_chunk(file_id, content))
 
     events = drain(worker)
@@ -115,26 +122,39 @@ def test_malformed_file_offer_is_rejected_without_crashing(tmp_path, monkeypatch
     worker._handle_plaintext(bytes([gui.MSG_FILE_OFFER]) + b"not json")
 
     events = drain(worker)
-    assert events == [{"kind": "security_alert", "text": "Received a malformed file offer."}]
+    assert events == [
+        {"kind": "security_alert", "text": "Received a malformed file offer."}
+    ]
     assert worker._inbound_transfers == {}
 
 
 def test_malformed_file_offer_bad_id_or_hash_is_rejected(tmp_path, monkeypatch):
     worker = make_worker(tmp_path, monkeypatch)
     # id too short (not 16 bytes)
-    worker._handle_plaintext(gui._encode_file_offer(b"short", "note.txt", 10, "00" * 32))
+    worker._handle_plaintext(
+        gui._encode_file_offer(b"short", "note.txt", 10, "00" * 32)
+    )
     # sha256 not valid hex
-    worker._handle_plaintext(gui._encode_file_offer(b"0123456789abcdef", "note.txt", 10, "zz" * 32))
+    worker._handle_plaintext(
+        gui._encode_file_offer(b"0123456789abcdef", "note.txt", 10, "zz" * 32)
+    )
     # sha256 wrong length
-    worker._handle_plaintext(gui._encode_file_offer(b"0123456789abcdef", "note.txt", 10, "abcd"))
+    worker._handle_plaintext(
+        gui._encode_file_offer(b"0123456789abcdef", "note.txt", 10, "abcd")
+    )
 
     events = drain(worker)
     assert len(events) == 3
-    assert all(e == {"kind": "security_alert", "text": "Received a malformed file offer."} for e in events)
+    assert all(
+        e == {"kind": "security_alert", "text": "Received a malformed file offer."}
+        for e in events
+    )
     assert worker._inbound_transfers == {}
 
 
-def test_malformed_file_offer_non_string_or_whitespace_digest_is_rejected(tmp_path, monkeypatch):
+def test_malformed_file_offer_non_string_or_whitespace_digest_is_rejected(
+    tmp_path, monkeypatch
+):
     worker = make_worker(tmp_path, monkeypatch)
     file_id = b"0123456789abcdef"
 
@@ -195,10 +215,14 @@ def test_chunk_beyond_declared_size_is_rejected(tmp_path, monkeypatch):
 
 def test_zero_size_file_offer_is_refused(tmp_path, monkeypatch):
     worker = make_worker(tmp_path, monkeypatch)
-    worker._handle_plaintext(gui._encode_file_offer(b"0123456789abcdef", "empty.bin", 0, "00" * 32))
+    worker._handle_plaintext(
+        gui._encode_file_offer(b"0123456789abcdef", "empty.bin", 0, "00" * 32)
+    )
 
     events = drain(worker)
-    assert events == [{"kind": "security_alert", "text": "Peer offered a file with an invalid size."}]
+    assert events == [
+        {"kind": "security_alert", "text": "Peer offered a file with an invalid size."}
+    ]
     assert worker._inbound_transfers == {}
 
 
@@ -206,15 +230,24 @@ def test_too_many_concurrent_inbound_transfers_is_refused(tmp_path, monkeypatch)
     worker = make_worker(tmp_path, monkeypatch)
     for i in range(gui.MAX_CONCURRENT_INBOUND_TRANSFERS):
         file_id = bytes([i]) * 16
-        worker._handle_plaintext(gui._encode_file_offer(file_id, f"f{i}.bin", 1000, "00" * 32))
+        worker._handle_plaintext(
+            gui._encode_file_offer(file_id, f"f{i}.bin", 1000, "00" * 32)
+        )
     assert len(worker._inbound_transfers) == gui.MAX_CONCURRENT_INBOUND_TRANSFERS
     drain(worker)
 
     one_too_many = bytes([99]) * 16
-    worker._handle_plaintext(gui._encode_file_offer(one_too_many, "overflow.bin", 1000, "00" * 32))
+    worker._handle_plaintext(
+        gui._encode_file_offer(one_too_many, "overflow.bin", 1000, "00" * 32)
+    )
 
     events = drain(worker)
-    assert events == [{"kind": "security_alert", "text": "Too many simultaneous incoming file transfers; refusing."}]
+    assert events == [
+        {
+            "kind": "security_alert",
+            "text": "Too many simultaneous incoming file transfers; refusing.",
+        }
+    ]
     assert one_too_many not in worker._inbound_transfers
     assert len(worker._inbound_transfers) == gui.MAX_CONCURRENT_INBOUND_TRANSFERS
 
@@ -286,7 +319,7 @@ def test_abort_inbound_transfers_deletes_partial_file(tmp_path, monkeypatch):
 
 def test_text_message_still_dispatches_as_before(tmp_path, monkeypatch):
     worker = make_worker(tmp_path, monkeypatch)
-    worker._handle_plaintext(bytes([gui.MSG_TEXT]) + "hi there".encode("utf-8"))
+    worker._handle_plaintext(bytes([gui.MSG_TEXT]) + b"hi there")
 
     events = drain(worker)
     assert events == [{"kind": "message", "sender": "bob", "text": "hi there"}]
@@ -301,7 +334,7 @@ def test_every_emitted_event_carries_the_workers_session_id(tmp_path, monkeypatc
     from - and workers given no explicit session_id must still each get
     their own distinct one, not share a default."""
     worker = make_worker(tmp_path, monkeypatch)
-    worker._handle_plaintext(bytes([gui.MSG_TEXT]) + "hi".encode("utf-8"))
+    worker._handle_plaintext(bytes([gui.MSG_TEXT]) + b"hi")
     [ev] = list(_drain_raw(worker))
     assert ev["session_id"] == worker.session_id
 
@@ -343,7 +376,11 @@ def test_send_file_rejects_empty_file(tmp_path, monkeypatch):
 
     events = drain(worker)
     assert events == [
-        {"kind": "file_send_failed", "name": "empty.bin", "text": "file is empty; nothing to send"}
+        {
+            "kind": "file_send_failed",
+            "name": "empty.bin",
+            "text": "file is empty; nothing to send",
+        }
     ]
 
 
@@ -386,7 +423,9 @@ def test_send_file_aborts_if_channel_is_replaced_mid_transfer(tmp_path, monkeypa
 def test_chunk_write_failure_cleans_up_and_reports_error(tmp_path, monkeypatch):
     worker = make_worker(tmp_path, monkeypatch)
     file_id = b"0123456789abcdef"
-    worker._handle_plaintext(gui._encode_file_offer(file_id, "note.txt", 1000, "00" * 32))
+    worker._handle_plaintext(
+        gui._encode_file_offer(file_id, "note.txt", 1000, "00" * 32)
+    )
     drain(worker)
 
     def broken_write(data):
@@ -397,6 +436,8 @@ def test_chunk_write_failure_cleans_up_and_reports_error(tmp_path, monkeypatch):
     worker._handle_plaintext(gui._encode_file_chunk(file_id, b"some data"))
 
     events = drain(worker)
-    assert events == [{"kind": "error", "text": "Can't write incoming file: No space left on device"}]
+    assert events == [
+        {"kind": "error", "text": "Can't write incoming file: No space left on device"}
+    ]
     assert file_id not in worker._inbound_transfers
     assert not (tmp_path / "note.txt").exists()

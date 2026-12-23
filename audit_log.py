@@ -82,6 +82,7 @@ class EventCode(str, Enum):
     # Notifications
     NOTIFY_FAILED = "notify_failed"
 
+
 class _JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         payload = {

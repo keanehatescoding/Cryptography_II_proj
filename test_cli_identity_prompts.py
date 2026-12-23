@@ -82,7 +82,7 @@ def test_declining_encryption_still_creates_unencrypted_key(
         getpass, "getpass", lambda prompt="": pytest.fail("must not prompt")
     )
 
-    identity = module.load_or_create_identity("alice")
+    module.load_or_create_identity("alice")
 
     assert Identity.is_encrypted("alice", str(tmp_path)) is False
 
@@ -104,9 +104,7 @@ def test_empty_passphrase_for_existing_encrypted_key_reprompts_not_crashes(
 
 
 @pytest.mark.parametrize("module", [client, server])
-def test_correct_passphrase_loads_existing_encrypted_key(
-    module, monkeypatch, tmp_path
-):
+def test_correct_passphrase_loads_existing_encrypted_key(module, monkeypatch, tmp_path):
     _use_module(module, monkeypatch, tmp_path)
     original = Identity("alice")
     original.save(str(tmp_path), passphrase="real passphrase")

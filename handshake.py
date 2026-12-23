@@ -39,7 +39,6 @@ transcript to *both* keys prevents this.
 
 from dataclasses import dataclass
 
-
 import crypto_utils as cu
 from audit_log import EventCode, security_logger
 from identity import Identity, TrustStore

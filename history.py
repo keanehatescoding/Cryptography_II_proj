@@ -153,23 +153,17 @@ class EncryptedHistory:
         ).digest()
 
     def _aad(self, seq: int) -> bytes:
-        return (
-            self._identity_name.encode("utf-8")
-            + b"\x00"
-            + seq.to_bytes(8, "big")
-        )
+        return self._identity_name.encode("utf-8") + b"\x00" + seq.to_bytes(8, "big")
 
     def _header_tag(self, seq: int, length: int, nonce: bytes) -> bytes:
         msg = self._aad(seq) + b"\x00" + _LEN.pack(length) + nonce
-        return hmac.new(
-            self._header_key, msg, hashlib.sha256
-        ).digest()[:_HEADER_TAG_SIZE]
+        return hmac.new(self._header_key, msg, hashlib.sha256).digest()[
+            :_HEADER_TAG_SIZE
+        ]
 
     def _frame(self, seq: int, plaintext: bytes) -> bytes:
         nonce = cu.random_bytes(NONCE_SIZE)
-        ciphertext = cu.aes_gcm_encrypt(
-            self._key, nonce, plaintext, aad=self._aad(seq)
-        )
+        ciphertext = cu.aes_gcm_encrypt(self._key, nonce, plaintext, aad=self._aad(seq))
         length = NONCE_SIZE + _HEADER_TAG_SIZE + len(ciphertext)
         return (
             _LEN.pack(length)
@@ -195,9 +189,7 @@ class EncryptedHistory:
         (length,) = _LEN.unpack_from(raw, offset)
         body = offset + _LEN.size
         nonce = raw[body : body + NONCE_SIZE]
-        header_tag = raw[
-            body + NONCE_SIZE : body + NONCE_SIZE + _HEADER_TAG_SIZE
-        ]
+        header_tag = raw[body + NONCE_SIZE : body + NONCE_SIZE + _HEADER_TAG_SIZE]
         expected = self._header_tag(seq, length, nonce)
         if not hmac.compare_digest(header_tag, expected):
             raise ValueError(
@@ -214,9 +206,7 @@ class EncryptedHistory:
                 self._key, nonce, ciphertext, aad=self._aad(seq)
             )
         except Exception as e:
-            raise ValueError(
-                f"Wrong passphrase or corrupt history file: {e}"
-            ) from e
+            raise ValueError(f"Wrong passphrase or corrupt history file: {e}") from e
         return plaintext, end
 
     @staticmethod
@@ -224,9 +214,7 @@ class EncryptedHistory:
         try:
             return json.loads(plaintext.decode("utf-8"))
         except Exception as e:
-            raise ValueError(
-                f"History file is corrupt (bad entry {seq}): {e}"
-            ) from e
+            raise ValueError(f"History file is corrupt (bad entry {seq}): {e}") from e
 
     def _parse_v2(self, raw: bytes):
         """Parse a whole v2 file. Returns (entries, next_seq, valid_end),
@@ -292,7 +280,9 @@ class EncryptedHistory:
         ciphertext = raw[SALT_SIZE + NONCE_SIZE :]
         key = cu.derive_key_from_passphrase(passphrase, salt)
         try:
-            plaintext = cu.aes_gcm_decrypt(key, nonce, ciphertext, aad=name.encode("utf-8"))
+            plaintext = cu.aes_gcm_decrypt(
+                key, nonce, ciphertext, aad=name.encode("utf-8")
+            )
         except Exception as e:
             raise ValueError(f"Wrong passphrase or corrupt history file: {e}") from e
         entries = json.loads(plaintext.decode("utf-8"))
@@ -300,7 +290,9 @@ class EncryptedHistory:
         return cls(path, name, key, salt, entries=entries)
 
     @classmethod
-    def _load_v2(cls, path: Path, name: str, passphrase: str, raw: bytes) -> "EncryptedHistory":
+    def _load_v2(
+        cls, path: Path, name: str, passphrase: str, raw: bytes
+    ) -> "EncryptedHistory":
         header = len(MAGIC) + SALT_SIZE
         if len(raw) < header:
             raise ValueError("History file is corrupt (too short).")
@@ -311,8 +303,14 @@ class EncryptedHistory:
         probe = cls(path, name, key, salt)
         entries, next_seq, valid_end = probe._parse_v2(raw)
         return cls(
-            path, name, key, salt, entries=entries,
-            on_disk_v2=True, next_seq=next_seq, valid_end=valid_end,
+            path,
+            name,
+            key,
+            salt,
+            entries=entries,
+            on_disk_v2=True,
+            next_seq=next_seq,
+            valid_end=valid_end,
         )
 
     def for_peer(self, peer_name: str) -> list:
@@ -332,7 +330,12 @@ class EncryptedHistory:
         sharing one identity - from interleaving writes or truncating
         each other's records with stale cached offsets."""
         with self._lock:
-            entry = {"ts": time.time(), "peer": peer_name, "direction": direction, "text": text}
+            entry = {
+                "ts": time.time(),
+                "peer": peer_name,
+                "direction": direction,
+                "text": text,
+            }
             with type(self)._lock_for_path(self._path):
                 if not self._on_disk_v2:
                     # Another instance may have created/migrated the v2
@@ -462,9 +465,7 @@ class EncryptedHistory:
                     size = os.fstat(fd).st_size
                 if self._valid_end is None:  # unreachable after a sync
                     raise ValueError("History file is corrupt (no valid end).")
-                record = self._frame(
-                    self._next_seq, json.dumps(entry).encode("utf-8")
-                )
+                record = self._frame(self._next_seq, json.dumps(entry).encode("utf-8"))
                 if size > self._valid_end:
                     # _sync_from_fd succeeded, so everything past
                     # _valid_end is a verified partial tail.
