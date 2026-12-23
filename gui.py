@@ -967,7 +967,6 @@ class PeerWorker(threading.Thread):
             self.emit(
                 "file_recv_failed",
                 name=transfer["name"],
-                transfer_id=file_id.hex(),
             )
             return
 
@@ -996,7 +995,6 @@ class PeerWorker(threading.Thread):
             name=transfer["name"],
             received=transfer["received"],
             total=transfer["size"],
-            transfer_id=file_id.hex(),
         )
 
         if transfer["received"] == transfer["size"]:
@@ -1018,7 +1016,6 @@ class PeerWorker(threading.Thread):
                 name=transfer["name"],
                 size=transfer["size"],
                 path=str(transfer["path"]),
-                transfer_id=file_id.hex(),
             )
 
     def _abort_inbound_transfers(self):
@@ -1133,14 +1130,12 @@ class PeerWorker(threading.Thread):
                             name=path.name,
                             sent=sent,
                             total=size,
-                            transfer_id=file_id.hex(),
                         )
             except (ConnectionError, OSError, transport.FrameError) as e:
                 self.emit(
                     "file_send_failed",
                     name=path.name,
                     text=str(e),
-                    transfer_id=file_id.hex(),
                 )
                 return
 
@@ -1148,7 +1143,6 @@ class PeerWorker(threading.Thread):
                 "file_sent",
                 name=path.name,
                 size=size,
-                transfer_id=file_id.hex(),
             )
         finally:
             if spool_path is not None:
@@ -1385,7 +1379,6 @@ class SecureCommsApp(tk.Tk):
             frame.transfer_frame, mode="determinate", length=200
         )
         frame.transfer_bar.pack(side="left", padx=(6, 0), fill="x", expand=True)
-        frame.active_transfer_id = None
 
         entry_row = ttk.Frame(frame)
         entry_row.pack(fill="x")
@@ -1573,27 +1566,16 @@ class SecureCommsApp(tk.Tk):
         tab.send_btn.state(state)
         tab.sendfile_btn.state(state)
 
-    def _update_transfer_bar(
-        self, tab, label: str, done: int, total: int, transfer_id: str | None = None
-    ):
+    def _update_transfer_bar(self, tab, label: str, done: int, total: int):
         if not tab.transfer_frame.winfo_ismapped():
             tab.transfer_frame.pack(fill="x", pady=(0, 8), before=tab.entry_row)
-        if transfer_id is not None:
-            tab.active_transfer_id = transfer_id
         percent = int(done / total * 100) if total else 100
         tab.transfer_bar["value"] = percent
         tab.transfer_var.set(
             f"{label}: {percent}% ({_human_size(done)}/{_human_size(total)})"
         )
 
-    def _hide_transfer_bar(self, tab, transfer_id: str | None = None):
-        if (
-            transfer_id is not None
-            and tab.active_transfer_id is not None
-            and transfer_id != tab.active_transfer_id
-        ):
-            return
-        tab.active_transfer_id = None
+    def _hide_transfer_bar(self, tab):
         tab.transfer_frame.pack_forget()
 
     def _log(
@@ -1825,13 +1807,12 @@ class SecureCommsApp(tk.Tk):
                 f"Receiving {ev['name']}",
                 ev["received"],
                 ev["total"],
-                transfer_id=ev.get("transfer_id"),
             )
         elif kind == "file_received":
             tab = self.sessions.get(session_id)
             if tab is None:
                 return
-            self._hide_transfer_bar(tab, transfer_id=ev.get("transfer_id"))
+            self._hide_transfer_bar(tab)
             self._log(
                 tab,
                 f"Received file '{ev['name']}' ({_human_size(ev['size'])}) "
@@ -1842,7 +1823,7 @@ class SecureCommsApp(tk.Tk):
             tab = self.sessions.get(session_id)
             if tab is None:
                 return
-            self._hide_transfer_bar(tab, transfer_id=ev.get("transfer_id"))
+            self._hide_transfer_bar(tab)
         elif kind == "file_send_progress":
             tab = self.sessions.get(session_id)
             if tab is None:
@@ -1852,13 +1833,12 @@ class SecureCommsApp(tk.Tk):
                 f"Sending {ev['name']}",
                 ev["sent"],
                 ev["total"],
-                transfer_id=ev.get("transfer_id"),
             )
         elif kind == "file_sent":
             tab = self.sessions.get(session_id)
             if tab is None:
                 return
-            self._hide_transfer_bar(tab, transfer_id=ev.get("transfer_id"))
+            self._hide_transfer_bar(tab)
             self._log(
                 tab, f"Sent file '{ev['name']}' ({_human_size(ev['size'])})", "system"
             )
@@ -1866,7 +1846,7 @@ class SecureCommsApp(tk.Tk):
             tab = self.sessions.get(session_id)
             if tab is None:
                 return
-            self._hide_transfer_bar(tab, transfer_id=ev.get("transfer_id"))
+            self._hide_transfer_bar(tab)
             self._log(tab, f"Failed to send '{ev['name']}': {ev['text']}", "alert")
 
     def _on_close(self):
