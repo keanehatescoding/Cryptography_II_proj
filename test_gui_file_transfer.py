@@ -197,7 +197,9 @@ def test_chunk_beyond_declared_size_is_rejected(tmp_path, monkeypatch):
     content = b"hello world"
     sha256_hex = hashlib.sha256(content).hexdigest()
 
-    worker._handle_plaintext(gui._encode_file_offer(file_id, "note.txt", len(content), sha256_hex))
+    worker._handle_plaintext(
+        gui._encode_file_offer(file_id, "note.txt", len(content), sha256_hex)
+    )
     drain(worker)
 
     # First chunk is within bounds, second would overshoot the declared size.
