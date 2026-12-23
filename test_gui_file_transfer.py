@@ -171,6 +171,28 @@ def test_oversized_file_offer_is_refused(tmp_path, monkeypatch):
     assert worker._inbound_transfers == {}
 
 
+def test_chunk_beyond_declared_size_is_rejected(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path, monkeypatch)
+    file_id = b"0123456789abcdef"
+    content = b"hello world"
+    sha256_hex = hashlib.sha256(content).hexdigest()
+
+    worker._handle_plaintext(gui._encode_file_offer(file_id, "note.txt", len(content), sha256_hex))
+    drain(worker)
+
+    # First chunk is within bounds, second would overshoot the declared size.
+    worker._handle_plaintext(gui._encode_file_chunk(file_id, content[:6]))
+    worker._handle_plaintext(gui._encode_file_chunk(file_id, content[6:] + b"!"))
+
+    events = drain(worker)
+    assert any(
+        e["kind"] == "security_alert" and "more data than promised" in e["text"]
+        for e in events
+    )
+    assert not (tmp_path / "note.txt").exists()
+    assert file_id not in worker._inbound_transfers
+
+
 def test_zero_size_file_offer_is_refused(tmp_path, monkeypatch):
     worker = make_worker(tmp_path, monkeypatch)
     worker._handle_plaintext(gui._encode_file_offer(b"0123456789abcdef", "empty.bin", 0, "00" * 32))

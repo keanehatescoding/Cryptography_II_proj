@@ -901,6 +901,23 @@ class PeerWorker(threading.Thread):
             # got abandoned on reconnect. Drop it rather than crash.
             return
 
+        if transfer["received"] + len(data) > transfer["size"]:
+            del self._inbound_transfers[file_id]
+            try:
+                transfer["handle"].close()
+            except OSError:
+                pass
+            try:
+                transfer["path"].unlink()
+            except OSError:
+                pass
+            self.emit(
+                "security_alert",
+                text=f"Received more data than promised for "
+                f"'{transfer['name']}' - discarding.",
+            )
+            return
+
         try:
             transfer["handle"].write(data)
         except OSError as e:
@@ -928,7 +945,7 @@ class PeerWorker(threading.Thread):
             total=transfer["size"],
         )
 
-        if transfer["received"] >= transfer["size"]:
+        if transfer["received"] == transfer["size"]:
             transfer["handle"].close()
             del self._inbound_transfers[file_id]
             if transfer["digest"].hexdigest() != transfer["sha256"]:
