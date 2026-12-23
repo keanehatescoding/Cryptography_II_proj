@@ -63,7 +63,9 @@ def test_end_to_end_handshake_chat_file_transfer_and_reconnect(tmp_path, monkeyp
 
     port = _free_port()
     host_worker = gui.PeerWorker("bob", "host", "127.0.0.1", port, queue.Queue())
-    connect_worker = gui.PeerWorker("alice", "connect", "127.0.0.1", port, queue.Queue())
+    connect_worker = gui.PeerWorker(
+        "alice", "connect", "127.0.0.1", port, queue.Queue()
+    )
 
     host_seen, connect_seen = [], []
     _start_event_pump(host_worker, host_seen)
@@ -77,7 +79,9 @@ def test_end_to_end_handshake_chat_file_transfer_and_reconnect(tmp_path, monkeyp
         connect_worker.start()
 
         assert _wait_for(
-            lambda: host_worker.channel is not None and connect_worker.channel is not None,
+            lambda: (
+                host_worker.channel is not None and connect_worker.channel is not None
+            ),
             timeout=10,
         ), "initial handshake never completed on both sides"
 
@@ -102,7 +106,9 @@ def test_end_to_end_handshake_chat_file_transfer_and_reconnect(tmp_path, monkeyp
 
         # -- file transfer, large enough to span several chunks -------------
         payload = tmp_path / "payload.bin"
-        payload.write_bytes(b"secure-comms-integration-test-payload-" * 20000)  # ~760 KB
+        payload.write_bytes(
+            b"secure-comms-integration-test-payload-" * 20000
+        )  # ~760 KB
         connect_worker.send_file(str(payload))
 
         assert _wait_for(
@@ -130,7 +136,9 @@ def test_end_to_end_handshake_chat_file_transfer_and_reconnect(tmp_path, monkeyp
             lambda: any(e["kind"] == "connection_lost" for e in connect_seen), timeout=5
         )
         assert _wait_for(
-            lambda: host_worker.channel is not None and connect_worker.channel is not None,
+            lambda: (
+                host_worker.channel is not None and connect_worker.channel is not None
+            ),
             timeout=15,
         ), "reconnect never completed on both sides"
         assert connect_worker.channel is not old_connect_channel, (
@@ -141,7 +149,8 @@ def test_end_to_end_handshake_chat_file_transfer_and_reconnect(tmp_path, monkeyp
         connect_worker.send("still alive after reconnect")
         assert _wait_for(
             lambda: any(
-                e["kind"] == "message" and e.get("text") == "still alive after reconnect"
+                e["kind"] == "message"
+                and e.get("text") == "still alive after reconnect"
                 for e in host_seen
             ),
             timeout=5,
@@ -175,7 +184,9 @@ def test_concurrent_sends_do_not_corrupt_the_channel(tmp_path, monkeypatch):
 
         port = _free_port()
         host_worker = gui.PeerWorker("bob2", "host", "127.0.0.1", port, queue.Queue())
-        connect_worker = gui.PeerWorker("alice2", "connect", "127.0.0.1", port, queue.Queue())
+        connect_worker = gui.PeerWorker(
+            "alice2", "connect", "127.0.0.1", port, queue.Queue()
+        )
 
         host_seen, connect_seen = [], []
         _start_event_pump(host_worker, host_seen)
@@ -185,7 +196,9 @@ def test_concurrent_sends_do_not_corrupt_the_channel(tmp_path, monkeypatch):
         assert _wait_for(lambda: host_worker._srv is not None, timeout=5)
         connect_worker.start()
         assert _wait_for(
-            lambda: host_worker.channel is not None and connect_worker.channel is not None,
+            lambda: (
+                host_worker.channel is not None and connect_worker.channel is not None
+            ),
             timeout=10,
         )
 
@@ -210,7 +223,9 @@ def test_concurrent_sends_do_not_corrupt_the_channel(tmp_path, monkeypatch):
 
         assert _wait_for(
             lambda: sum(1 for e in host_seen if e["kind"] == "message") >= n, timeout=10
-        ), f"only received {sum(1 for e in host_seen if e['kind'] == 'message')}/{n} messages"
+        ), (
+            f"only received {sum(1 for e in host_seen if e['kind'] == 'message')}/{n} messages"
+        )
 
         received_texts = [e["text"] for e in host_seen if e["kind"] == "message"]
         assert len(received_texts) == n, (
@@ -267,12 +282,17 @@ def test_stalled_peer_does_not_block_later_peers(tmp_path, monkeypatch):
 
         # A real peer must still be able to connect afterward - proves
         # the accept loop wasn't left permanently stuck on the first one.
-        connect_worker = gui.PeerWorker("alice3", "connect", "127.0.0.1", port, queue.Queue())
+        connect_worker = gui.PeerWorker(
+            "alice3", "connect", "127.0.0.1", port, queue.Queue()
+        )
         _start_event_pump(connect_worker, [])
         connect_worker.start()
         try:
             assert _wait_for(
-                lambda: host_worker.channel is not None and connect_worker.channel is not None,
+                lambda: (
+                    host_worker.channel is not None
+                    and connect_worker.channel is not None
+                ),
                 timeout=10,
             ), "a real peer couldn't connect after the stalled one timed out"
         finally:
@@ -283,7 +303,9 @@ def test_stalled_peer_does_not_block_later_peers(tmp_path, monkeypatch):
         host_worker.join(timeout=5)
 
 
-def test_history_persists_across_a_restart_and_replays_for_the_same_peer(tmp_path, monkeypatch):
+def test_history_persists_across_a_restart_and_replays_for_the_same_peer(
+    tmp_path, monkeypatch
+):
     """End-to-end: two real PeerWorkers, real handshake, real chat, with
     save_history=True on both sides. Stop them, start a brand-new pair of
     workers under the same names/passphrases (simulating the app being
@@ -296,12 +318,22 @@ def test_history_persists_across_a_restart_and_replays_for_the_same_peer(tmp_pat
         host_events = host_events if host_events is not None else []
         connect_events = connect_events if connect_events is not None else []
         host_worker = gui.PeerWorker(
-            "bob4", "host", "127.0.0.1", port, queue.Queue(),
-            passphrase="hunter2", save_history=True,
+            "bob4",
+            "host",
+            "127.0.0.1",
+            port,
+            queue.Queue(),
+            passphrase="hunter2",
+            save_history=True,
         )
         connect_worker = gui.PeerWorker(
-            "alice4", "connect", "127.0.0.1", port, queue.Queue(),
-            passphrase="hunter2", save_history=True,
+            "alice4",
+            "connect",
+            "127.0.0.1",
+            port,
+            queue.Queue(),
+            passphrase="hunter2",
+            save_history=True,
         )
         _start_event_pump(host_worker, host_events)
         _start_event_pump(connect_worker, connect_events)
@@ -314,8 +346,10 @@ def test_history_persists_across_a_restart_and_replays_for_the_same_peer(tmp_pat
         # events list, history_loaded is guaranteed to already be there
         # too - checking channel directly races the event-pump thread.
         assert _wait_for(
-            lambda: any(e["kind"] == "handshake_done" for e in host_events)
-            and any(e["kind"] == "handshake_done" for e in connect_events),
+            lambda: (
+                any(e["kind"] == "handshake_done" for e in host_events)
+                and any(e["kind"] == "handshake_done" for e in connect_events)
+            ),
             timeout=10,
         )
         return host_worker, connect_worker, host_events, connect_events
@@ -356,7 +390,9 @@ def test_history_persists_across_a_restart_and_replays_for_the_same_peer(tmp_pat
         assert len(connect2_history) == 1
 
         host_texts = [(e["direction"], e["text"]) for e in host2_history[0]["entries"]]
-        connect_texts = [(e["direction"], e["text"]) for e in connect2_history[0]["entries"]]
+        connect_texts = [
+            (e["direction"], e["text"]) for e in connect2_history[0]["entries"]
+        ]
         assert host_texts == [
             ("received", "hello from session one"),
             ("sent", "got it, bob here"),
@@ -392,8 +428,13 @@ def test_history_replay_latch_is_per_peer_not_worker_wide(tmp_path, monkeypatch)
 
     port = _free_port()
     host_worker = gui.PeerWorker(
-        "hostX", "host", "127.0.0.1", port, queue.Queue(),
-        passphrase="hostpass", save_history=True,
+        "hostX",
+        "host",
+        "127.0.0.1",
+        port,
+        queue.Queue(),
+        passphrase="hostpass",
+        save_history=True,
     )
     host_seen = []
     _start_event_pump(host_worker, host_seen)
@@ -435,7 +476,9 @@ def test_history_replay_latch_is_per_peer_not_worker_wide(tmp_path, monkeypatch)
             # pre-seeded entry). Both must be present: peerA's empty one
             # proves the latch fired for peerA at all, and peerB's
             # non-empty one is the actual regression this test guards.
-            host_history_events = [e for e in host_seen if e["kind"] == "history_loaded"]
+            host_history_events = [
+                e for e in host_seen if e["kind"] == "history_loaded"
+            ]
             assert len(host_history_events) == 2
             all_texts = [e["text"] for ev in host_history_events for e in ev["entries"]]
             assert all_texts == ["message from a previous session"], (
@@ -450,7 +493,9 @@ def test_history_replay_latch_is_per_peer_not_worker_wide(tmp_path, monkeypatch)
         host_worker.join(timeout=5)
 
 
-def test_history_write_failure_disables_history_without_killing_the_session(monkeypatch):
+def test_history_write_failure_disables_history_without_killing_the_session(
+    monkeypatch,
+):
     """Regression test: a local disk error persisting history (full disk,
     permissions, ...) must not take the whole chat session down with it -
     history is a nice-to-have layered on top of the conversation. Drives
@@ -466,7 +511,9 @@ def test_history_write_failure_disables_history_without_killing_the_session(monk
     worker.history = BrokenHistory()
     worker._append_history("sent", "this should not crash anything")
 
-    assert worker.history is None, "history must be disabled after a persistence failure"
+    assert worker.history is None, (
+        "history must be disabled after a persistence failure"
+    )
     events = []
     while True:
         try:
@@ -489,7 +536,9 @@ def test_history_validation_failure_disables_history_without_killing_the_session
 
     class CorruptHistory:
         def append(self, peer_name, direction, text):
-            raise ValueError("History file is corrupt (record header authentication failed).")
+            raise ValueError(
+                "History file is corrupt (record header authentication failed)."
+            )
 
     worker.history = CorruptHistory()
     worker._append_history("received", "this should not crash anything")
@@ -503,7 +552,9 @@ def test_history_validation_failure_disables_history_without_killing_the_session
             break
     assert len(events) == 1
     assert events[0]["kind"] == "status"
-    assert events[0]["text"].startswith("Chat history disabled: History file is corrupt")
+    assert events[0]["text"].startswith(
+        "Chat history disabled: History file is corrupt"
+    )
 
 
 def test_host_worker_closes_its_rate_limiter_on_stop(tmp_path, monkeypatch):
@@ -526,9 +577,9 @@ def test_host_worker_closes_its_rate_limiter_on_stop(tmp_path, monkeypatch):
     worker.stop()
     worker.join(timeout=5)
 
-    assert _wait_for(
-        lambda: _connection_is_closed(limiter._conn), timeout=5
-    ), "limiter's SQLite connection was never closed after the worker stopped"
+    assert _wait_for(lambda: _connection_is_closed(limiter._conn), timeout=5), (
+        "limiter's SQLite connection was never closed after the worker stopped"
+    )
 
 
 def _connection_is_closed(conn: sqlite3.Connection) -> bool:

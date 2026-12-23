@@ -79,9 +79,7 @@ def _wait_readable(sock, timeout: float) -> bool:
         readable, _, _ = select.select([sock], [], [], timeout)
         return bool(readable)
     except (ValueError, OSError) as e:
-        raise ConnectionError(
-            f"Socket closed while waiting to read: {e}"
-        ) from e
+        raise ConnectionError(f"Socket closed while waiting to read: {e}") from e
 
 
 def _recv_exact(
@@ -162,4 +160,4 @@ def recv_json(sock, timeout: float | None = None) -> dict:
             detail=str(e),
             frame_length=len(raw),
         )
-        raise FrameError(f"Received malformed (non-JSON) frame: {e}")
+        raise FrameError(f"Received malformed (non-JSON) frame: {e}") from e

@@ -72,10 +72,11 @@ reliability for extremely late delivery across a rekey boundary.
 
 import time
 
+from cryptography.exceptions import InvalidTag
+
 import crypto_utils as cu
 import padding
 from audit_log import EventCode, security_logger
-from cryptography.exceptions import InvalidTag
 from ratchet import ChainDesync, ReceivingChain, SendingChain, dh_ratchet_step
 
 
@@ -174,7 +175,11 @@ class SecureChannel:
         # otherwise never heal - the same gap the time trigger already
         # covers for a low-traffic session).
         if self._send_ratchet_owed or count_due or time_due:
-            reason = "reactive" if self._send_ratchet_owed else ("count" if count_due else "time")
+            reason = (
+                "reactive"
+                if self._send_ratchet_owed
+                else ("count" if count_due else "time")
+            )
             self._perform_send_ratchet_step(reason=reason, elapsed=elapsed)
             header = bytes([self.FLAG_REKEY]) + self._my_ratchet_pub_bytes
         else:
@@ -294,12 +299,12 @@ class SecureChannel:
                 counter=counter,
                 detail=str(e),
             )
-            raise TamperError(str(e))
+            raise TamperError(str(e)) from e
 
         nonce = cu.counter_to_nonce(counter)
         try:
             payload = cu.aes_gcm_decrypt(message_key, nonce, ciphertext, aad)
-        except InvalidTag:
+        except InvalidTag as e:
             chain._restore(chain_snapshot)
             security_logger.security(
                 EventCode.TAMPER_DETECTED,
@@ -309,7 +314,7 @@ class SecureChannel:
             raise TamperError(
                 "GCM authentication tag mismatch - ciphertext was tampered "
                 "with, corrupted, or encrypted under the wrong key."
-            )
+            ) from e
 
         try:
             plaintext = padding.unpad(payload) if self._pad_messages else payload
@@ -321,7 +326,7 @@ class SecureChannel:
                 counter=counter,
                 detail=str(e),
             )
-            raise TamperError(f"Invalid padding after decryption: {e}")
+            raise TamperError(f"Invalid padding after decryption: {e}") from e
 
         # Authentication succeeded - now, and only now, is it safe to
         # commit the ratchet step (if any) and record the counter as
