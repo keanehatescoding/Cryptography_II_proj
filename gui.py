@@ -949,6 +949,27 @@ class PeerWorker(threading.Thread):
             # got abandoned on reconnect. Drop it rather than crash.
             return
 
+        if transfer["received"] + len(data) > transfer["size"]:
+            del self._inbound_transfers[file_id]
+            try:
+                transfer["handle"].close()
+            except OSError:
+                pass
+            try:
+                transfer["path"].unlink()
+            except OSError:
+                pass
+            self.emit(
+                "security_alert",
+                text=f"Received more data than promised for "
+                f"'{transfer['name']}' - discarding.",
+            )
+            self.emit(
+                "file_recv_failed",
+                name=transfer["name"],
+            )
+            return
+
         try:
             transfer["handle"].write(data)
         except OSError as e:
@@ -976,7 +997,7 @@ class PeerWorker(threading.Thread):
             total=transfer["size"],
         )
 
-        if transfer["received"] >= transfer["size"]:
+        if transfer["received"] == transfer["size"]:
             transfer["handle"].close()
             del self._inbound_transfers[file_id]
             if transfer["digest"].hexdigest() != transfer["sha256"]:
@@ -1111,10 +1132,18 @@ class PeerWorker(threading.Thread):
                             total=size,
                         )
             except (ConnectionError, OSError, transport.FrameError) as e:
-                self.emit("file_send_failed", name=path.name, text=str(e))
+                self.emit(
+                    "file_send_failed",
+                    name=path.name,
+                    text=str(e),
+                )
                 return
 
-            self.emit("file_sent", name=path.name, size=size)
+            self.emit(
+                "file_sent",
+                name=path.name,
+                size=size,
+            )
         finally:
             if spool_path is not None:
                 try:
@@ -1774,7 +1803,10 @@ class SecureCommsApp(tk.Tk):
             if tab is None:
                 return
             self._update_transfer_bar(
-                tab, f"Receiving {ev['name']}", ev["received"], ev["total"]
+                tab,
+                f"Receiving {ev['name']}",
+                ev["received"],
+                ev["total"],
             )
         elif kind == "file_received":
             tab = self.sessions.get(session_id)
@@ -1787,12 +1819,20 @@ class SecureCommsApp(tk.Tk):
                 f"- saved to {ev['path']}",
                 "system",
             )
+        elif kind == "file_recv_failed":
+            tab = self.sessions.get(session_id)
+            if tab is None:
+                return
+            self._hide_transfer_bar(tab)
         elif kind == "file_send_progress":
             tab = self.sessions.get(session_id)
             if tab is None:
                 return
             self._update_transfer_bar(
-                tab, f"Sending {ev['name']}", ev["sent"], ev["total"]
+                tab,
+                f"Sending {ev['name']}",
+                ev["sent"],
+                ev["total"],
             )
         elif kind == "file_sent":
             tab = self.sessions.get(session_id)
